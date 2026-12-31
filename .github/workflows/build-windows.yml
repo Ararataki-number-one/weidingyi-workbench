@@ -25,7 +25,7 @@ jobs:
             node --check $_.FullName
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-      - run: node --test server/tests/smoke.test.mjs
+      - run: node --test
       - run: cargo test --locked
         working-directory: desktop/src-tauri
       - run: npx --yes @tauri-apps/cli@2 build --bundles nsis
@@ -43,7 +43,7 @@ jobs:
           foreach ($entry in @('server','web','package.json','upstream-manifest.json')) {
             Copy-Item $entry portable -Recurse
           }
-          foreach ($entry in @('web/desktop-box.html','web/desktop-island.html','server/index.mjs','web/js/native-bridge.js')) {
+          foreach ($entry in @('web/desktop-box.html','web/desktop-island.html','web/desktop-spotlight.html','server/index.mjs','web/js/native-bridge.js','web/js/native-spotlight.js')) {
             if (!(Test-Path "portable/$entry")) { throw "Missing $entry" }
           }
           Compress-Archive portable/* weidingyi-desktop-portable.zip

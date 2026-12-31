@@ -51,7 +51,7 @@ const readLocal = () => {
   }
 };
 function layout(value) {
-  s.desktop = { theme: 'system', detached: {}, ...value };
+  s.desktop = { theme: 'defaultLight', detached: {}, ...value };
   if (!Object.hasOwn(themes, s.desktop.theme)) s.desktop.theme = 'system';
   document.documentElement.dataset.theme = s.desktop.theme;
   try {
@@ -95,41 +95,47 @@ on('save', (patch) => {
 window.addEventListener('pagehide', () => sync(true));
 window.addEventListener('online', () => sync());
 matchMedia('(prefers-color-scheme: dark)').onchange = () => layout(s.desktop);
+function placeIndicator() {
+  const tab = $('.tabs .is-on'), line = $('.tab-ind');
+  if (!tab || !line) return;
+  const text = tab.querySelector('span');
+  line.style.width = text.offsetWidth + 'px';
+  line.style.transform = 'translateX(' + (tab.offsetLeft + (tab.offsetWidth - text.offsetWidth) / 2) + 'px)';
+}
+function cycleTheme() {
+  const order = ['defaultLight', 'obsidianDark', 'warmStudio'];
+  const current = s.desktop.theme === 'system'
+    ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'obsidianDark' : 'defaultLight')
+    : s.desktop.theme;
+  emit('save', { theme: order[(order.indexOf(current) + 1) % order.length] });
+}
 function chrome() {
-  const nav = Object.entries(views)
-    .map(
-      ([id, title]) =>
-        `<button data-view="${id}">${icon(id, 20)}${id === 'remote' ? '<span class="long">电脑与远控</span><span class="short">远控</span>' : title}</button>`,
-    )
-    .join('');
-  const logo =
-    '<a class="logo" href="/"><img src="/icon.svg" alt=""><span>未定义<small>个人工作台</small></span></a>';
   const shell = $('#shell');
   if (mode === 'island') {
     shell.replaceChildren();
     return;
   }
-  shell.innerHTML = `<aside class="sidebar">${logo}<nav>${nav}</nav>
+  const nav = Object.entries(views).map(([id, title]) =>
+    `<button class="tab" data-view="${id}"><span>${title}</span></button>`).join('');
+  shell.innerHTML = `<header class="nav" id="topbar"><div class="nav-in">
+    <div class="brand"><button class="brand-btn" data-view="overview">未定义</button>
+    <span class="brand-sub" id="topPulse">正在同步系统状态…</span></div>
+    <nav class="tabs" id="mainNav" aria-label="主视图">${nav}<span class="tab-ind" aria-hidden="true"></span></nav>
+    <div class="nav-right"><button class="pill-search" data-act="search" aria-label="全局搜索" title="搜索 · / 或 Ctrl+K">${icon('search')}<span>搜索 · /</span></button>
+    ${btn('cycle-theme', 'theme', '切换主题 · Alt+Shift+T')}
+    ${isDesktopApp ? '' : btn('toggle-island', 'island', '灵动岛', 'aria-pressed="false"')}
+    ${btn('inspector', 'right', '切换检查器')}</div></div></header>
+    <aside class="sidebar">
     <div class="row"><h3>AI 会话</h3>${btn('new-chat', 'plus', '新建 AI 会话')}</div>
     <label class="filter">${icon('search', 16)}<input type="search" placeholder="搜索会话" aria-label="搜索会话"></label>
     <div class="segments">${['all', 'codex', 'antigravity'].map((p, i) => `<button data-filter="${p}">${['全部', 'Codex', 'Antigravity'][i]}</button>`).join('')}</div>
     <div id="quick"></div><footer><i class="beacon"></i><span id="connection-label">正在连接</span><small>v${esc(s.health.version)}</small></footer></aside>
-    <div class="topbar"><div class="top-left">${logo}<span class="live-label"><i class="beacon"></i> 实时同步</span></div>
-    <div class="tools">${btn('search', 'search', '全局搜索') + btn('inspector', 'right', '切换检查器')}</div></div>
-    <main><header><div><h1></h1><small id="date"></small></div>
-      <button class="search liquid" data-act="search">${icon('search')} 搜索会话、文件、便签… <kbd>⌘ K</kbd></button>
-    </header><div id="view" class="stack"></div></main>
-    <div id="shade"></div><aside class="inspector"><div class="row"><h2>检查器</h2>${btn('inspector', 'right', '收起检查器')}</div><div id="inspection"></div></aside>
-    <nav class="CompactDock liquid">${nav}</nav>`;
-  $$('.topbar .icon').forEach((b) => b.classList.add('liquid'));
+    <main class="page"><h1 hidden></h1><div id="view" class="stack"></div></main>
+    <div id="shade"></div><aside class="inspector"><div class="row"><h2>检查器</h2>${btn('inspector', 'right', '收起检查器')}</div><div id="inspection"></div></aside>`;
   $('.filter input').oninput = quick;
   $('#shade').onclick = () => body.classList.remove('drawer');
-  $('#date').textContent = new Intl.DateTimeFormat('zh-CN', {
-    month: 'long',
-    day: 'numeric',
-    weekday: 'long',
-  }).format(new Date());
-  body.classList.toggle('collapsed', localStorage.getItem('symhub.collapsed') === '1');
+  new ResizeObserver(placeIndicator).observe($('.tabs'));
+  document.fonts.ready.then(placeIndicator);
   quick();
 }
 function quick() {
@@ -178,7 +184,13 @@ async function navigate(options) {
   s.view = view;
   s.selected = selected;
   $('h1').textContent = views[view];
-  $$('nav [data-view]').forEach((b) => b.setAttribute('aria-current', String(view === b.dataset.view)));
+  body.dataset.view = view;
+  $$('nav [data-view]').forEach(b => {
+    const active = view === b.dataset.view;
+    b.setAttribute('aria-current', String(active));
+    b.classList.toggle('is-on', active);
+  });
+  placeIndicator();
   window.scrollTo(0, 0);
   render($('#view'), options);
   quick();
@@ -200,9 +212,11 @@ document.addEventListener('click', (e) => {
   if (act === 'new-chat') navigate({ view: 'ai' });
   if (act === 'search') search();
   if (act === 'copy-pair') copyPair().catch(report);
-  if (act === 'inspector') {
-    if (innerWidth < 1080 || mode === 'desktop') body.classList.toggle('drawer');
-    else localStorage.setItem('symhub.collapsed', body.classList.toggle('collapsed') ? '1' : '0');
+  if (act === 'inspector') body.classList.toggle('drawer');
+  if (act === 'cycle-theme') cycleTheme();
+  if (act === 'toggle-island') {
+    const visible = body.classList.toggle('show-island');
+    b.setAttribute('aria-pressed', String(visible));
   }
 });
 function marked(text, q) {
@@ -293,7 +307,14 @@ document.addEventListener('keydown', (e) => {
     body.classList.remove('drawer');
     if ($('#modal')?.open) $('#modal').close();
   }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+  if (e.altKey && e.shiftKey && e.code === 'KeyT' && initialized) {
+    e.preventDefault();
+    if (!e.repeat) cycleTheme();
+    return;
+  }
+  if ((e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey &&
+       !e.target.closest('input,textarea,select,[contenteditable]')) ||
+      ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) {
     e.preventDefault();
     search();
   }
@@ -313,7 +334,7 @@ async function loadSessions() {
 async function overview() {
   const data = await api('overview');
   s.summary = { ...s.summary, ...data };
-  s.ag = data.antigravity;
+  s.ag = data.antigravity || s.ag;
   emit('live');
 }
 on('live', paintLive);
@@ -337,6 +358,7 @@ function jobUpdate(job) {
   s.jobs = [job, ...s.jobs.filter((j) => j.id !== job.id)].slice(0, 50);
   if (job.status === 'running') s.focusJob = job.id;
   jobsUI();
+  paintLive();
   if (job.status !== 'running' && job.sessionId && job.sessionId === s.selected?.id)
     refreshConversation().catch(report);
 }
@@ -360,6 +382,7 @@ function refreshWidgets() {
 }
 function connected(value) {
   s.connected = value;
+  paintLive();
   $$('.sidebar footer .beacon,.live-label .beacon').forEach((el) => el.classList.toggle('live', value));
   if ($('#connection-label')) $('#connection-label').textContent = value ? '实时连接' : '重新连接中';
   if ($('.live-label')) $('.live-label').lastChild.textContent = value ? ' 实时同步' : ' 连接中';
@@ -380,7 +403,8 @@ function listen() {
       if (name === 'desktop' && !saving && !pending) layout(value);
       if (name === 'boxes') {
         s.boxes = value;
-        boxesView();
+        if (s.view === 'desktop') boxesView();
+        paintLive();
         overview().catch(report);
       }
       if (name === 'file') refreshFiles();
@@ -388,6 +412,7 @@ function listen() {
       if (name === 'tunnel' || name === 'meshcentral') {
         s.health[name] = value;
         s.summary[name] = value;
+        paintLive();
         if (s.health.auth?.local) {
           api('auth/pairing').then((p) => { s.pairing = p; inspector(); }).catch(() => {});
         }
@@ -419,7 +444,8 @@ function listen() {
       api('deskbox/boxes')
         .then(({ boxes }) => {
           s.boxes = boxes;
-          boxesView();
+          if (s.view === 'desktop') boxesView();
+          paintLive();
         })
         .catch(report);
       api('ai/jobs')
@@ -519,12 +545,15 @@ async function start() {
     listen();
     for (const result of results) if (result.status === 'rejected') report(result.reason);
     setInterval(() => {
-      if (!document.hidden && !$('#login').open) emit('sessions');
+      if (!document.hidden && !$('#login').open) {
+        emit('sessions');
+        if (mode === 'workbench') overview().catch(report);
+      }
     }, 30000);
   } catch (err) {
     if (err.status === 401) return;
     $('#shell').innerHTML =
-      '<div class="loading stack">无法连接 SymHub 主机。<button class="primary">重试</button></div>';
+      '<div class="loading stack">无法连接主机。<button class="primary">重试</button></div>';
     $('.loading button').onclick = () => location.reload();
     if (navigator.onLine) report(err);
   }

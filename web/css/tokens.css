@@ -16,7 +16,33 @@
   --teal: #009c87;
   --purple: #8055d9;
   --orange: #d97912;
-  --warn: #986000;
+  --font-sans: "Source Han Sans SC", "思源黑体", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  --bg-page: #f5f5f7;
+  --input-bg: #ffffff;
+  --text: #1d1d1f;
+  --text-secondary: #6e6e73;
+  --text-muted: #86868b;
+  --input-border: rgba(0, 0, 0, 0.16);
+  --accent-hover: #0077ed;
+  --accent-ring: rgba(0, 113, 227, 0.16);
+  --link: #0066cc;
+  --warn: #bf4800;
+  --danger: #d70015;
+  --err: #d70015;
+  --font: "Source Han Sans SC", "思源黑体", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --ease: cubic-bezier(.28, .11, .32, 1);
+  --panel: var(--card);
+  --blue: var(--accent);
+  --faint: var(--text-muted);
+  --divider: #e5e5ea;
+  --hair: #f0f0f3;
+  --control: #e8e8ed;
+  --rail: #f2f2f7;
+  --history: #9ec5fe;
+  --device: #fbfbfd;
+  --track: #ededf2;
+  --tile: #f8f8fa;
+  --tile-edge: #ececf0;
 }
 [data-theme='obsidianDark'] {
   color-scheme: dark;
@@ -34,7 +60,29 @@
   --teal: #37d4bf;
   --purple: #b597ff;
   --orange: #ffaf50;
-  --warn: #ffd065;
+  --font-sans: "Source Han Sans SC", "思源黑体", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  --primary: #2997ff;
+  --link: #5eb4ff;
+  --bg-page: #0b0f17;
+  --input-bg: #0b0f17;
+  --text: #e6eef8;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --input-border: rgba(148, 163, 184, 0.24);
+  --accent-hover: #2997ff;
+  --accent-ring: rgba(41, 151, 255, 0.24);
+  --warn: #ff9f0a;
+  --danger: #ff453a;
+  --err: #ff6961;
+  --divider: var(--line);
+  --hair: color-mix(in srgb, var(--ink) 7%, transparent);
+  --control: var(--raised);
+  --track: var(--raised);
+  --rail: var(--canvas);
+  --history: color-mix(in srgb, var(--accent) 45%, var(--card));
+  --device: var(--raised);
+  --tile: var(--raised);
+  --tile-edge: var(--line);
 }
 @media (prefers-color-scheme: dark) {
   [data-theme='system'] {
@@ -53,17 +101,39 @@
     --teal: #37d4bf;
     --purple: #b597ff;
     --orange: #ffaf50;
-    --warn: #ffd065;
+    --font-sans: "Source Han Sans SC", "思源黑体", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+    --primary: #2997ff;
+    --link: #5eb4ff;
+    --bg-page: #0b0f17;
+    --input-bg: #0b0f17;
+    --text: #e6eef8;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --input-border: rgba(148, 163, 184, 0.24);
+    --accent-hover: #2997ff;
+    --accent-ring: rgba(41, 151, 255, 0.24);
+    --warn: #ff9f0a;
+    --danger: #ff453a;
+    --err: #ff6961;
+    --divider: var(--line);
+    --hair: color-mix(in srgb, var(--ink) 7%, transparent);
+    --control: var(--raised);
+    --track: var(--raised);
+    --rail: var(--canvas);
+    --history: color-mix(in srgb, var(--accent) 45%, var(--card));
+    --device: var(--raised);
+    --tile: var(--raised);
+    --tile-edge: var(--line);
   }
 }
 [data-theme='warmStudio'] {
   color-scheme: light;
-  --canvas: #f6efe2;
+  --canvas: #eae0ce;
   --sidebar: #ece2d0;
   --card: #fbf7ef;
   --raised: #efe6d5;
   --ink: #2f2418;
-  --sub: #6b5842;
+  --sub: #6e5b45;
   --line: rgb(120 92 54/0.16);
   --glass-edge: rgba(255, 251, 243, 0.72);
   --accent: #9a5b13;
@@ -72,7 +142,29 @@
   --teal: #488268;
   --purple: #97668a;
   --orange: #bd6f1a;
-  --warn: #905813;
+  --font-sans: "Source Han Sans SC", "思源黑体", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  --primary: #9a5b13;
+  --link: #8c4f0d;
+  --bg-page: #eae0ce;
+  --input-bg: #fffdf9;
+  --text: #2f2418;
+  --text-secondary: #6e5b45;
+  --text-muted: #8c7860;
+  --input-border: rgba(120, 92, 54, 0.24);
+  --accent-hover: #b06818;
+  --accent-ring: rgba(154, 91, 19, 0.18);
+  --warn: #b85d00;
+  --danger: #c92a2a;
+  --err: #c92a2a;
+  --divider: var(--line);
+  --hair: color-mix(in srgb, var(--ink) 7%, transparent);
+  --control: var(--raised);
+  --track: var(--raised);
+  --rail: var(--canvas);
+  --history: color-mix(in srgb, var(--accent) 45%, var(--card));
+  --device: var(--raised);
+  --tile: var(--raised);
+  --tile-edge: var(--line);
 }
 :root {
   --t: var(--accent);

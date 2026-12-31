@@ -14,7 +14,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -59,6 +58,12 @@ fun TouchScreen() {
     val owner = LocalLifecycleOwner.current
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
     var paused by remember { mutableStateOf(false) }
+    var streaming by remember { mutableStateOf(true) }
+    var fps by remember { mutableIntStateOf(8) }
+    var measured by remember { mutableIntStateOf(0) }
+    var connected by remember { mutableStateOf(false) }
+    var fallback by remember { mutableStateOf(false) }
+    var drag by remember { mutableStateOf(false) }
     var speed by remember { mutableIntStateOf(1) }
     var latency by remember { mutableLongStateOf(0L) }
     var pad by remember { mutableStateOf(false) }
@@ -81,28 +86,66 @@ fun TouchScreen() {
             a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
-    LaunchedEffect(paused, speed, owner) {
-        if (!paused)
-            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                while (isActive) {
-                    val start = SystemClock.elapsedRealtime()
+    LaunchedEffect(paused, streaming, fps, speed, owner, h) {
+        if (paused) return@LaunchedEffect
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var retryAt = 0L
+            fallback = false
+            suspend fun display(bytes: ByteArray, start: Long) {
+                image = withContext(Dispatchers.IO) {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    require(bounds.outWidth > 0 && bounds.outHeight > 0)
+                    require(bounds.outWidth.toLong() * bounds.outHeight <= 33554432L)
+                    requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)).asImageBitmap()
+                }
+                latency = SystemClock.elapsedRealtime() - start
+                failed = false
+            }
+            while (isActive) {
+                val start = SystemClock.elapsedRealtime()
+                if (streaming && start >= retryAt) {
+                    var window = 0L
+                    var count = 0
+                    var previous = start
+                    measured = 0
                     try {
-                        val bytes = h.bytes("remote/screenshot?t=${System.currentTimeMillis()}")
-                        image =
-                            withContext(Dispatchers.Default) {
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size).asImageBitmap()
+                        h.frames(fps).collect { bytes ->
+                            display(bytes, previous)
+                            connected = true
+                            fallback = false
+                            val now = SystemClock.elapsedRealtime()
+                            if (window == 0L) window = now
+                            else count++
+                            if (now - window >= 1000L) {
+                                measured = (1000f * count / (now - window)).roundToInt()
+                                window = now
+                                count = 0
                             }
-                        latency = SystemClock.elapsedRealtime() - start
-                        failed = false
+                            previous = now
+                        }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        failed = true
+                    } catch (e: Exception) {
+                        fallback = true
+                        retryAt = SystemClock.elapsedRealtime() +
+                            if (e is HttpFailure && e.status == 404) 60000L else 10000L
+                    } finally {
+                        connected = false
                     }
-                    val period = if (failed) 2000L else listOf(400L, 1000L, 2000L)[speed]
-                    delay((period - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(1L))
+                    continue
                 }
+                try {
+                    display(h.bytes("remote/screenshot?t=${System.currentTimeMillis()}"), start)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failed = true
+                }
+                val period = if (failed) 2000L else listOf(400L, 1000L, 2000L)[speed]
+                delay((period - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(1L))
             }
+        }
     }
     // Drain input in order. Merge adjacent motion while waiting for the network.
     val queue = remember { ArrayDeque<Obj>() }
@@ -163,7 +206,7 @@ fun TouchScreen() {
         Box(Modifier.aspectRatio(frame.width.toFloat() / frame.height)
             .clipToBounds()
             .onSizeChanged { scale = 1f; pan = Offset.Zero }
-            .pointerInput(frame.width, frame.height, pad, move, failed) {
+            .pointerInput(frame.width, frame.height, pad, drag, move, failed) {
                 if (failed) return@pointerInput
                 var pending: Job? = null
                 var lastTap = Offset.Zero
@@ -181,7 +224,17 @@ fun TouchScreen() {
                             if (fingers > 1) multi = true
                             if ((first.position - down.position).getDistance() > viewConfiguration.touchSlop)
                                 dragged = true
-                            if (multi || (dragged && (pad || scale > 1f))) {
+                            if (drag && dragged && !multi) {
+                                if (first.isConsumed) break
+                                first.consume()
+                                if (fingers == 0) {
+                                    val (x, y) = normalizeZoomed(down.position.x, down.position.y,
+                                        size.width, size.height, scale, pan.x, pan.y)
+                                    val (x2, y2) = normalizeZoomed(first.position.x, first.position.y,
+                                        size.width, size.height, scale, pan.x, pan.y)
+                                    send(obj("type" to "drag", "x" to x, "y" to y, "x2" to x2, "y2" to y2))
+                                }
+                            } else if (multi || (dragged && (pad || scale > 1f))) {
                                 val delta = if (!transformed && !multi) first.position - down.position
                                     else event.calculatePan()
                                 if (pad && !multi) {
@@ -220,7 +273,7 @@ fun TouchScreen() {
                                         val timeout = viewConfiguration.doubleTapTimeoutMillis
                                         pending = scope.launch {
                                             delay(timeout)
-                                            click(if (move && !pad) "move" else "click")
+                                            click(if (move && !pad && !drag) "move" else "click")
                                         }
                                     }
                                 }
@@ -235,13 +288,18 @@ fun TouchScreen() {
                 translationX = pan.x
                 translationY = pan.y
             }, contentScale = ContentScale.FillBounds)
-            Text(when {
-                failed -> "已断开"
-                paused -> "暂停"
-                else -> "$latency ms"
-            }, Modifier.align(Alignment.TopEnd).padding(6.dp)
+            Row(Modifier.align(Alignment.TopEnd).padding(6.dp)
                 .background(Color.Black.copy(alpha = .68f), CircleShape).padding(9.dp, 4.dp),
-                color = Color.White, fontSize = 12.sp)
+                verticalAlignment = Alignment.CenterVertically) {
+                if (connected && !paused) Dot(Color(0xFF30D158))
+                Text(when {
+                    paused -> "暂停"
+                    failed -> "已断开"
+                    connected -> "  LIVE · ${if (measured == 0) "…" else measured.toString()} FPS · $latency ms"
+                    streaming && !fallback -> "连接中…"
+                    else -> "快照 · $latency ms"
+                }, color = Color.White, fontSize = 12.sp)
+            }
         }
     }
     @Composable
@@ -267,19 +325,26 @@ fun TouchScreen() {
             if (pad) MouseButtons()
         }
     } else Page {
-        Segments(listOf("直接触屏", "虚拟触控板"), if (pad) 1 else 0) { pad = it == 1 }
+        Segments(listOf("实时流 MJPEG", "省流快照"), if (streaming) 0 else 1) { streaming = it == 0 }
+        Segments(listOf("直接触屏", "虚拟触控板", "拖拽模式"), if (pad) 1 else if (drag) 2 else 0) {
+            pad = it == 1
+            drag = it == 2
+            move = false
+        }
         Frame()
         if (failed) Text("画面已失效", color = p.bad)
         if (pad) MouseButtons()
-        Hint(if (pad) "滑动画面移动指针 · 双指缩放和平移" else "轻点单击 · 双击打开 · 长按右键 · 双指缩放，放大后可拖动")
-        Segments(listOf("极速 0.4s", "流畅 1s", "省流 2s"), speed) { speed = it }
+        if (streaming && fallback) Hint("实时流不可用，已切换快照，稍后自动重连")
+        Hint(if (drag) "单指拖拽远程对象，松手执行 · 双指缩放和平移" else if (pad) "滑动画面移动指针 · 双指缩放和平移" else "轻点单击 · 双击打开 · 长按右键 · 双指缩放，放大后可拖动")
+        if (streaming) Segments(listOf("4 FPS", "8 FPS", "12 FPS"), fps / 4 - 1) { fps = (it + 1) * 4 }
+        else Segments(listOf("极速 0.4s", "流畅 1s", "省流 2s"), speed) { speed = it }
         Strip {
             Button({ paused = !paused }) { Text(if (paused) "继续" else "暂停") }
             OutlinedButton({ n.full = true }) { Text("横屏全屏") }
             FilterChip(keys, { keys = !keys }, { Text(if (keys) "收起快捷键" else "快捷键") })
         }
         if (!pad) Strip {
-            FilterChip(move, { move = !move }, { Text("移动指针") })
+            if (!drag) FilterChip(move, { move = !move }, { Text("移动指针") })
             listOf(120, -120).forEach { d ->
                 OutlinedButton({ send(obj("type" to "scroll", "delta" to d)) }) {
                     Text(if (d > 0) "向上滚动" else "向下滚动")
@@ -331,7 +396,7 @@ fun Sidecars() {
             }
             .getOrDefault(false)
     val url = base.resolve(path)?.toString().orEmpty()
-    Column(Modifier.padding(12.dp)) {
+    Column(Modifier.padding(12.dp).padding(bottom = 80.dp)) {
         Strip {
             mapOf("UU远程" to "com.netease.uu.remote", "RustDesk" to "com.carriez.flutter_hbb")
                 .forEach { (name, pkg) ->

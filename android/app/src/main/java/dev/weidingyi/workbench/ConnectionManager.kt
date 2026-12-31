@@ -125,6 +125,33 @@ class ConnectionManager(
         return next
     }
 
+    // Keep the blocking reader on IO. awaitClose cancels the socket even during read().
+    private val video = client.newBuilder().readTimeout(5, TimeUnit.SECONDS).build()
+
+    fun frames(fps: Int): Flow<ByteArray> = callbackFlow<ByteArray> {
+        require(fps in listOf(4, 8, 12))
+        val host = active.value
+        val path = "remote/stream?fps=$fps&quality=65&maxWidth=1280"
+        val call = video.newCall(request(host, path).build())
+        launch(Dispatchers.IO) {
+            try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) throw HttpFailure(response.code)
+                    val body = response.body ?: throw IOException("Missing MJPEG body")
+                    val reader = MjpegFrameReader(body.byteStream())
+                    success(host)
+                    while (isActive) {
+                        val frame = reader.nextFrame() ?: throw IOException("Stream ended")
+                        if (trySend(frame).isClosed) break
+                    }
+                }
+            } catch (e: IOException) {
+                channel.close(e)
+            }
+        }
+        awaitClose { call.cancel() }
+    }.conflate()
+
     private val streams = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).build()
 
     private fun listen(host: String) =

@@ -31,7 +31,10 @@ pub fn merge(mut current: Value, patch: Value) -> Value {
     }
     if let Some(fields) = patch.as_object() {
         for (key, v) in fields {
-            if matches!(key.as_str(), "nativeBoxes" | "nativeDetached") {
+            if matches!(
+                key.as_str(),
+                "nativeBoxes" | "nativeDetached" | "nativeKinds" | "nativeTasks"
+            ) {
                 if !current[key].is_object() {
                     current[key] = json!({})
                 }

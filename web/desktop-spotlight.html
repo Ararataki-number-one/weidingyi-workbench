@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>未定义</title>
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/native-desktop.css">
+  <script type="module" src="/js/native-spotlight.js"></script>
+</head>
+<body data-mode="spotlight">
+  <main class="glass">
+    <header><label>🔍<input type="search" placeholder="搜索文件、会话、应用..." autocomplete="off" autofocus><kbd>Alt+D</kbd></label><button id="close" title="关闭">×</button></header>
+    <article aria-label="应用与搜索结果"></article>
+    <footer><button id="home">⚙ 打开主工作台</button></footer>
+  </main>
+  <dialog id="modal"></dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>

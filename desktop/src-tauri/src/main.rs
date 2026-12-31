@@ -62,9 +62,51 @@ fn overlay<'a>(
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
+        if !w.is_maximized().unwrap_or(false) {
+            let _ = w.center();
+        }
         let _ = w.show();
         let _ = w.set_focus();
     }
+}
+#[cfg(windows)]
+fn shortcut(app: &AppHandle, id: usize) {
+    match id {
+        1 => {
+            if let Some(w) = app.get_webview_window("spotlight") {
+                if w.is_visible().unwrap_or(false) {
+                    let _ = w.hide();
+                } else {
+                    let _ = w.center();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                    let _ = w.emit_to("spotlight", "spotlight-open", ());
+                }
+            }
+        }
+        2 => {
+            let _ = toggle(app, true);
+        }
+        3 => {
+            if let Some(w) = app.get_webview_window("main") {
+                if w.is_visible().unwrap_or(false)
+                    && w.is_focused().unwrap_or(false)
+                    && !w.is_minimized().unwrap_or(false)
+                {
+                    let _ = w.hide();
+                } else {
+                    show(app);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+#[cfg(windows)]
+#[tauri::command]
+fn open_search_result(app: AppHandle, target: Value) -> tauri::Result<()> {
+    show(&app);
+    app.emit_to("main", "native-result", target)
 }
 #[cfg(windows)]
 #[tauri::command]
@@ -78,8 +120,12 @@ fn desktop_status(app: AppHandle) -> tauri::Result<Value> {
     let ui = app.state::<Ui>();
     let auto = app.autolaunch().is_enabled().unwrap_or(false);
     ui.auto.set_checked(auto)?;
+    let unavailable = app
+        .try_state::<Mutex<Option<win32_desktop::Hotkeys>>>()
+        .and_then(|keys| keys.lock().ok()?.as_ref().map(|k| k.unavailable.clone()))
+        .unwrap_or_default();
     Ok(
-        json!({"island":ui.island.load(Ordering::Relaxed),"boxes":ui.boxes.load(Ordering::Relaxed),"auto":auto}),
+        json!({"island":ui.island.load(Ordering::Relaxed),"boxes":ui.boxes.load(Ordering::Relaxed),"auto":auto,"unavailable":unavailable}),
     )
 }
 #[cfg(windows)]
@@ -154,8 +200,14 @@ fn setup(app: &mut tauri::App) -> Result<()> {
         app,
         &[
             &item("open", "打开「未定义」主工作台")?,
+            &item("spotlight", "聚焦搜索　Alt+D")?,
             &item("island", "显示 / 隐藏 屏幕顶部灵动岛")?,
             &item("boxes", "显示 / 隐藏 桌面整理盒子")?,
+            &item("folder", "显示 / 隐藏 文件夹")?,
+            &item("notes", "显示 / 隐藏 随记")?,
+            &item("todo", "显示 / 隐藏 待办")?,
+            &item("music", "显示 / 隐藏 音乐")?,
+            &item("weather", "显示 / 隐藏 天气")?,
             &item("new", "新建桌面文件夹盒子…")?,
             &auto,
             &item("quit", "退出 未定义")?,
@@ -185,6 +237,10 @@ fn setup(app: &mut tauri::App) -> Result<()> {
         })
         .on_menu_event(|app, e| match e.id.as_ref() {
             "open" => show(app),
+            "spotlight" => shortcut(app, 1),
+            kind @ ("folder" | "notes" | "todo" | "music" | "weather") => {
+                let _ = app.emit_to("main", "native-widget", kind.to_owned());
+            }
             "island" => {
                 let _ = toggle(app, true);
             }
@@ -216,10 +272,27 @@ fn setup(app: &mut tauri::App) -> Result<()> {
     if !std::env::args().any(|s| s == "--silent") {
         show(h)
     }
-    let island = overlay(h, "island", "/desktop-island.html")
-        .inner_size(500., 56.)
+    let spotlight = overlay(h, "spotlight", "/desktop-spotlight.html")
+        .inner_size(720., 480.)
+        .center()
         .build()?;
-    island::dock(&island, 500., 56.)?;
+    win32_desktop::material(spotlight.hwnd()?, false, true);
+    let search = spotlight.clone();
+    spotlight.on_window_event(move |event| match event {
+        tauri::WindowEvent::Focused(false) => {
+            let _ = search.hide();
+        }
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = search.hide();
+        }
+        _ => {}
+    });
+    h.manage(Mutex::new(Some(win32_desktop::hotkeys(h.clone())?)));
+    let island = overlay(h, "island", "/desktop-island.html")
+        .inner_size(520., 66.)
+        .build()?;
+    island::dock(&island, 520., 66.)?;
     island.show()?;
     let layout = hub::get("state/desktop").unwrap_or_default();
     island::restore(h, &layout)?;
@@ -237,6 +310,11 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             open_main_route,
+            open_search_result,
+            win32_desktop::set_material,
+            deskbox::list_apps,
+            deskbox::launch_app,
+            deskbox::shell_icons,
             desktop_status,
             set_autostart,
             toggle_island,
@@ -255,6 +333,11 @@ fn main() {
         .expect("无法初始化未定义");
     app.run(|app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(keys) = app.try_state::<Mutex<Option<win32_desktop::Hotkeys>>>() {
+                if let Ok(mut guard) = keys.lock() {
+                    guard.take();
+                }
+            }
             if let Some(h) = app.try_state::<Mutex<Option<hub::Hub>>>() {
                 h.lock().unwrap().take();
             }

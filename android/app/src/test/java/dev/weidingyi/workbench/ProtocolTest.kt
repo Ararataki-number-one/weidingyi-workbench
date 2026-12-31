@@ -165,4 +165,74 @@ class ProtocolTest {
         assertEquals(Inline("**literal**", code = true), lines[2].spans.single())
         assertEquals("未闭合 **", lines.last().spans.single().text)
     }
+
+    @Test
+    fun mjpegMultipleFramesAcrossFragmentedReads() {
+        val a = byteArrayOf(-1, -40, 13, 10, 0, -1, -39)
+        val b = byteArrayOf(-1, -40, 42, -1, -39)
+        val stream = "--frame\r\nContent-Type: image/jpeg\r\ncontent-length: 7\r\n\r\n".encodeToByteArray() +
+            a + "\r\n--frame\r\nContent-Type: image/jpeg\r\n\r\n".encodeToByteArray() +
+            b + "\r\n--frame--\r\n".encodeToByteArray()
+        val reader = MjpegFrameReader(object : java.io.ByteArrayInputStream(stream) {
+            override fun read(buffer: ByteArray, offset: Int, length: Int) =
+                super.read(buffer, offset, minOf(2, length))
+        })
+        assertArrayEquals(a, reader.nextFrame())
+        assertArrayEquals(b, reader.nextFrame())
+        assertNull(reader.nextFrame())
+    }
+
+    @Test
+    fun mjpegRejectsOversizedAndTruncatedFrames() {
+        for (size in listOf("9", "-1", "bad", "6")) {
+            val data = "--frame\r\nContent-Length: $size\r\n\r\n".encodeToByteArray() +
+                byteArrayOf(-1, -40, -1, -39)
+            assertThrows(java.io.IOException::class.java) {
+                MjpegFrameReader(data.inputStream(), 8).nextFrame()
+            }
+        }
+    }
+
+    @Test
+    fun shareIntentCleansPlainTextAndKeepsLinks() {
+        assertEquals("", ShareIntent.clean(null))
+        assertEquals("", ShareIntent.clean(" \u0000\n\t"))
+        assertEquals("说明\nhttps://example.org/?a=1&b=2\nA\tB",
+            ShareIntent.clean("\uFEFF 说明\r\nhttps://example.org/?a=1&b=2\rA\tB\u0000  "))
+    }
+
+    @Test
+    fun mjpegUsesAuthenticatedStream() = runBlocking {
+        MockWebServer().use { server ->
+            val frame = byteArrayOf(-1, -40, 1, -1, -39)
+            server.enqueue(MockResponse().setBody(okio.Buffer()
+                .writeUtf8("--frame\r\nContent-Length: 5\r\n\r\n").write(frame)))
+            val h = ConnectionManager(Pairing(server.url("/").toString().dropLast(1), "", "fixture"))
+            try {
+                assertArrayEquals(frame, withTimeout(8000) { h.frames(8).first() })
+                val req = server.takeRequest()
+                assertEquals("/api/remote/stream?fps=8&quality=65&maxWidth=1280", req.path)
+                assertEquals("Bearer fixture", req.getHeader("Authorization"))
+            } finally {
+                h.close()
+            }
+        }
+    }
+
+    @Test
+    fun sessionMergeKeepsProviderAndPrefersActiveJob() {
+        val codex = obj("provider" to "codex", "id" to "same", "title" to "C")
+        val other = obj("provider" to "antigravity", "id" to "same", "title" to "A")
+        val jobs = listOf(
+            obj("provider" to "codex", "sessionId" to "same", "id" to "old", "status" to "completed"),
+            obj("provider" to "codex", "sessionId" to "same", "id" to "active", "status" to "running"),
+            obj("provider" to "antigravity", "conversationId" to "same", "id" to "done", "status" to "completed"),
+            obj("provider" to "codex", "id" to "new", "status" to "running")
+        )
+        val rows = mergeSessions(listOf(codex, other), jobs)
+        assertEquals(3, rows.size)
+        assertEquals("active", rows.single { it.s("title") == "C" }.s("jobId"))
+        assertEquals("done", rows.single { it.s("title") == "A" }.s("jobId"))
+        assertEquals("", rows.single { it.s("jobId") == "new" }.chat().id)
+    }
 }

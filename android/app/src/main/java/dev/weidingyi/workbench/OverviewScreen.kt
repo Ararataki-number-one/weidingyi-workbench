@@ -4,8 +4,13 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
+import java.util.Locale
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -39,81 +44,147 @@ fun OverviewScreen() {
     watchEvents {
         when (it.name) {
             "metrics" -> metrics = it.data
-            "island_update",
             "state_update",
             "clipboard_update" -> revision++
             "ai_job_update" -> if (it.data.jobData().finished()) revision++
         }
     }
     Page {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Heading("未定义")
-            Spacer(Modifier.weight(1f))
-            StatusPill(
-                if (!online) "连接中" else if (address == h.config.lan) "局域网直连" else "HTTPS 隧道",
-                online,
-            )
-            IconButton({ n.search = true }) { Icon(Icons.Default.Search, "全局搜索") }
-        }
-        val state = remote("overview", revision, interval = 10000)
-        val ai = state.o("ai")
-        val stats = if (metrics.containsKey("cpu")) metrics else state
-        val cpu = stats.o("cpu").number("percent").toInt()
-        val ram = stats.o("memory").number("percent").toInt()
-        val network = stats.o("network")
-        val jobs = ai.count("runningJobs")
-        val active = ai.count("active")
-        val todos = state.count("todos")
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            MetricTile(
-                "活跃会话",
-                Icons.Default.Email,
-                "$active",
-                active.toFloat() / maxOf(1, ai.count("codex") + ai.count("antigravity")),
-                "$jobs 个任务运行中",
-                p.accent,
-            )
-            MetricTile(
-                "CPU 负载",
-                Icons.Default.Build,
-                "$cpu%",
-                cpu / 100f,
-                "↓ ${network.number("rxBps").toLong()/1024} KB/s",
-                p.good,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            MetricTile(
-                "内存占用",
-                Icons.AutoMirrored.Filled.List,
-                "$ram%",
-                ram / 100f,
-                "↑ ${network.number("txBps").toLong()/1024} KB/s",
-                p.warn,
-            )
-            MetricTile(
-                "桌面盒子",
-                Icons.Default.CheckCircle,
-                state.s("deskboxCount", "0"),
-                state.rows("todos").count { it.s("done") == "true" }.toFloat() / maxOf(1, todos),
-                "$todos 项待办",
-                p.accent,
-            )
-        }
-        Bento(click = { n.tab = 2 }) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.PlayArrow, null, tint = p.accent)
-                Text("  触屏控屏", fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                Text("进入桌面 →", color = p.accent)
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            Glass {
+                IconButton({ n.tab = 1 }, Modifier.size(44.dp)) {
+                    Icon(painterResource(R.drawable.ic_screen), "远程控屏")
+                }
+                IconButton({ n.tab = 2 }, Modifier.size(44.dp)) {
+                    Icon(painterResource(R.drawable.ic_box), "桌面盒子")
+                }
+                IconButton({ n.tab = 4 }, Modifier.size(44.dp)) { Icon(Icons.Default.Settings, "设置") }
+                IconButton({ n.search = true }, Modifier.size(44.dp)) { Icon(Icons.Default.Search, "全局搜索") }
             }
-            Hint("查看电脑画面、发送文字与快捷键")
+        }
+        LargeTitle("机房")
+        val state = remote("overview", revision, interval = 10000)
+        val stats = if (metrics.containsKey("cpu")) metrics else state
+        val usage = remote("ai/usage/7d", interval = 60000, optional = true)
+        if ("todayTokens" in usage) UsageCard(usage)
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Heading("主机与存储")
+            Spacer(Modifier.weight(1f))
+            Hint(if (online) "1/1 台主机在线" else "连接中")
+        }
+        val mesh = remote("remote/sidecars", interval = 30000, optional = true)
+            .rows("sidecars").firstOrNull { it.s("id").equals("meshcentral", true) }
+            ?: state.o("meshcentral")
+        val tunnel = state.o("tunnel")
+        val network = stats.o("network")
+        Bento(click = { n.tab = 1 }) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HostImage()
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text(stats.s("hostname", "工作主机"), Modifier.weight(1f, fill = false),
+                            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Dot(if (online) p.good else p.sub)
+                    }
+                    val link = if (address == h.config.lan) "局域网直连" else "HTTPS 隧道"
+                    val gb = stats.o("memory").number("total") / 1073741824
+                    Hint(link + if (gb > 0) " · ${"%.1f".format(gb)} GB 内存" else "")
+                }
+                Text("›", fontSize = 25.sp, color = p.sub)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                listOf("CPU" to "cpu", "RAM" to "memory").forEach { (title, key) ->
+                    val value = stats.o(key).s("percent").toDoubleOrNull()?.toInt()
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (value != null) "$value%" else "—", fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Hint("  $title")
+                        }
+                        Bar((value ?: 0) / 100f, p.ink)
+                    }
+                }
+            }
+            stats.rows("disks").take(3).forEach { disk ->
+                val used = disk.number("percent").toInt()
+                Hint("${disk.s("name")}  ·  已使用 $used%")
+                Bar(used / 100f, p.ink)
+            }
+            Hint("↓ ${network.number("rxBps").toLong()/1024} KB/s     ↑ ${network.number("txBps").toLong()/1024} KB/s")
+            val route = when {
+                tunnel.s("ready") == "true" -> "在线"
+                tunnel.s("running") == "true" -> "连接中"
+                else -> "未开启"
+            }
+            val sidecar = when {
+                mesh.s("reachable") == "true" -> "在线"
+                mesh.s("configured") == "true" -> "离线"
+                else -> "未配置"
+            }
+            Hint("隧道 $route   ·   MeshCentral $sidecar")
+            HorizontalDivider(color = p.line)
+            Text("触屏控屏  ›", color = p.running, fontSize = 14.sp)
+        }
+        Heading("运维与台账")
+        Bento(click = { n.tab = 2 }) {
+            Text("桌面盒子  ${state.count("deskboxCount")}     待办  ${state.count("todos")}     便签  ${state.count("notes")}")
         }
         Heading("近期 AI 会话")
-        val sessions =
-            remote("ai/sessions?provider=all&q=&limit=60", revision, interval = 20000)
-                .rows("sessions")
-        sessions.ifEmpty { ai.rows("preview") }.take(5).forEach { SessionRow(it) }
+        val sessions = remote("ai/sessions?provider=all&q=&limit=60", revision, interval = 20000)
+        sessions.rows("sessions").take(5).forEach { SessionRow(it) }
+    }
+}
+
+@Composable
+private fun UsageCard(usage: Obj) {
+    val today = usage.number("todayTokens").toLong()
+    val days = usage.rows("days").takeLast(7)
+    val peak = days.maxOfOrNull { it.number("tokens") }?.coerceAtLeast(1.0) ?: 1.0
+    Bento {
+        Text("今日 Token 吞吐", color = p.sub, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val amount = if (today < 10000) today.toString()
+                else String.format(Locale.US, "%.1f", today / 10000.0).removeSuffix(".0")
+            Text(amount, fontSize = 36.sp, lineHeight = 43.sp, fontWeight = FontWeight.Bold)
+            Hint(if (today >= 10000) " 万 Token" else " Token")
+            Spacer(Modifier.weight(1f))
+            Column(horizontalAlignment = Alignment.End) {
+                Text("$" + String.format(Locale.US, "%.2f", usage.number("estimatedUsd")),
+                    fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Hint("等效折算")
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            days.forEach { day ->
+                val ratio = (day.number("tokens") / peak).toFloat().coerceIn(0f, 1f)
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.height(50.dp), contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.width(16.dp).height((2 + 46 * ratio).dp)
+                            .background(p.running, RoundedCornerShape(4.dp)))
+                    }
+                    Text(day.s("date").takeLast(5).replace('-', '/'), maxLines = 1,
+                        fontSize = 10.sp, color = p.sub)
+                }
+            }
+        }
+        HorizontalDivider(color = p.line)
+        Hint("近 7 日  ·  ${usage.number("weekTokens").toLong()} Token")
+    }
+}
+
+@Composable
+private fun HostImage() {
+    Box(Modifier.size(78.dp, 40.dp), contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.size(65.dp, 7.dp).background(Color(0xFF343638), CircleShape))
+        Row(Modifier.padding(bottom = 3.dp).size(78.dp, 36.dp)
+            .background(Brush.horizontalGradient(listOf(Color(0xFF999C9F), Color(0xFFE6E7E8),
+                Color(0xFFB5B8B9), Color(0xFFE8E9EA), Color(0xFF96999B))), RoundedCornerShape(3.dp))
+            .padding(12.dp, 7.dp), verticalAlignment = Alignment.Bottom) {
+            repeat(2) { Box(Modifier.padding(end = 4.dp).size(2.dp, 4.dp).background(Color.Black, CircleShape)) }
+            Box(Modifier.size(10.dp, 2.dp).background(Color.DarkGray, CircleShape))
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.size(2.dp).background(Color.White, CircleShape))
+        }
     }
 }
 
@@ -127,7 +198,7 @@ fun SearchScreen() {
         term = query.trim()
     }
     Page {
-        TextButton({ n.back() }) { Text("← 总览") }
+        TextButton({ n.back() }) { Text("‹ 机房") }
         Field("搜索会话、文件、便签、待办", query) { query = it }
         if (term.isNotEmpty()) {
             val result = remote("search?q=${enc(term)}")

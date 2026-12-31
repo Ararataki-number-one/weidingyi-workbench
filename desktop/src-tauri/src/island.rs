@@ -1,7 +1,7 @@
 use super::*;
 use tauri::{LogicalSize, PhysicalPosition, PhysicalSize};
 use weidingyi::{clamp_axis, magnetic};
-const IDS: [&str; 5] = ["ai", "net", "sys", "timer", "clip"];
+const IDS: [&str; 4] = ["music", "timer", "weather", "ai"];
 pub fn place(w: &WebviewWindow, x: i32, y: i32, width: f64, height: f64) -> tauri::Result<Value> {
     let m = w
         .monitor_from_point(x.into(), y.into())?
@@ -29,10 +29,10 @@ pub fn dock(w: &WebviewWindow, width: f64, height: f64) -> tauri::Result<()> {
         w.set_size(size)?;
         w.set_position(PhysicalPosition::new(
             p.x + (m.size().width as i32 - size.width as i32) / 2,
-            p.y + (8. * s) as i32,
+            p.y + (2. * s) as i32,
         ))?;
         let hwnd = w.hwnd()?;
-        let d = (if height <= 56. { height } else { 44. } * s) as i32;
+        let d = (if height <= 66. { height } else { 44. } * s) as i32;
         unsafe {
             use windows::Win32::Graphics::Gdi::*;
             let region =
@@ -47,15 +47,15 @@ pub fn dock(w: &WebviewWindow, width: f64, height: f64) -> tauri::Result<()> {
 #[tauri::command]
 pub fn island_set_bounds(window: WebviewWindow, width: f64, height: f64) -> tauri::Result<()> {
     if window.label() == "island" {
-        dock(&window, width.clamp(360., 640.), height.clamp(56., 600.))?
+        dock(&window, width.clamp(118., 640.), height.clamp(66., 600.))?
     } else if window.label().starts_with("pill-") {
         let p = window.outer_position()?;
         place(
             &window,
             p.x,
             p.y,
-            width.clamp(220., 500.),
-            height.clamp(78., 500.),
+            width.clamp(220., 520.),
+            height.clamp(66., 500.),
         )?;
     }
     Ok(())
@@ -68,10 +68,10 @@ fn pill(app: &AppHandle, id: &str, x: i32, y: i32) -> tauri::Result<Value> {
     let w = match app.get_webview_window(&name) {
         Some(w) => w,
         None => overlay(app, &name, &format!("/desktop-island.html?pill={id}"))
-            .inner_size(220., 78.)
+            .inner_size(220., 66.)
             .build()?,
     };
-    let pos = place(&w, x, y, 220., 78.)?;
+    let pos = place(&w, x, y, 220., 66.)?;
     if app.state::<Ui>().island.load(Ordering::Relaxed) {
         w.show()?
     }
@@ -104,7 +104,7 @@ pub async fn detach_island_pill(
         app,
         &pill_id,
         (p.x - 110. * scale) as i32,
-        (p.y - 39. * scale) as i32,
+        (p.y - 33. * scale) as i32,
     )
 }
 #[tauri::command]
@@ -122,7 +122,7 @@ pub fn move_pill_window(
         .map_or(1., |m| m.scale_factor());
     let x = p.x - offset_x * s;
     let y = p.y - offset_y * s;
-    let mut pos = place(&window, x as i32, y as i32, 220., 78.)?;
+    let mut pos = place(&window, x as i32, y as i32, 220., 66.)?;
     let near = window.primary_monitor()?.is_some_and(|m| {
         let center = m.position().x as f64 + m.size().width as f64 / 2.;
         magnetic(

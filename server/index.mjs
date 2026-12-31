@@ -1,6 +1,8 @@
 import { createServer as httpServer } from 'node:http';
-import { readFile, realpath } from 'node:fs/promises';
-import { hostname, networkInterfaces } from 'node:os';
+import { readFile, realpath, readdir, open, lstat } from 'node:fs/promises';
+import { hostname, homedir, networkInterfaces } from 'node:os';
+import { createMediaAdapter } from './adapters/media.mjs';
+import { createWeatherAdapter } from './adapters/weather.mjs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createConfig, defaultDataDir, root } from './config.mjs';
@@ -100,6 +102,97 @@ function checkOrigin(req, hosts, extraHost = null) {
       !(req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate')) fail(403, 'Cross-site request');
 }
 
+const localDate = d => [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'),
+  String(d.getDate()).padStart(2, '0')].join('-');
+const tokenNumber = n => Number.isSafeInteger(Number(n)) && n > 0 ? Number(n) : 0;
+
+// Summary timestamps only describe the last message. Read the providers' dated
+// counters so resuming a thread never moves its historical usage into today.
+async function dailyCounters(path, provider, id, mtimeMs) {
+  const totals = new Map();
+  let previous = 0;
+  const handle = await open(path, 'r');
+  try {
+    for await (const line of handle.readLines()) {
+      if (provider === 'codex' && !/session_meta|token_count|token_usage_record/.test(line.slice(0, 220))) continue;
+      let row;
+      try { row = JSON.parse(line.replace(/^\uFEFF/, '')); } catch { continue; }
+      let count;
+      if (provider === 'codex') {
+        const p = row?.payload;
+        if (!p) continue;
+        if (row.type === 'session_meta') {
+          id ||= p.id || p.session_id;
+          continue;
+        }
+        if (row.type !== 'token_usage_record' && !(row.type === 'event_msg' && p.type === 'token_count')) continue;
+        const usage = p.thread_token_usage || p.info?.total_token_usage;
+        if (!usage) continue;
+        const total = tokenNumber(usage.total_tokens) || tokenNumber(usage.input_tokens) + tokenNumber(usage.output_tokens);
+        count = total >= previous ? total - previous : total;
+        previous = total;
+      } else {
+        if (!['PLANNER_RESPONSE', 'USER_INPUT', 'ERROR_MESSAGE'].includes(row?.type)) continue;
+        count = tokenNumber(row.input_tokens) + tokenNumber(row.output_tokens);
+      }
+      if (!count) continue;
+      const date = localDate(new Date(Date.parse(row.timestamp ?? row.created_at) || mtimeMs));
+      totals.set(date, (totals.get(date) || 0) + count);
+    }
+  } finally { await handle.close(); }
+  return { id: provider + ':' + (id || path), totals };
+}
+
+function createUsageReader({
+  codexHome = join(homedir(), '.codex'), antigravityHome = join(homedir(), '.gemini', 'antigravity'),
+}) {
+  const cache = new Map();
+  let pending;
+  async function collect() {
+    const now = new Date();
+    const first = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+    const days = Array.from({ length: 7 }, (_, offset) => {
+      const date = localDate(new Date(first.getFullYear(), first.getMonth(), first.getDate() + offset));
+      return { date, label: date.slice(5), tokens: 0, sessions: 0 };
+    });
+    const files = [], seen = new Set();
+    const sessions = join(codexHome, 'sessions'), brain = join(antigravityHome, 'brain');
+    async function consider(path, provider, id) {
+      const info = await lstat(path).catch(() => null);
+      if (info?.isFile() && info.mtimeMs >= first)
+        files.push({ path, provider, id, mtimeMs: info.mtimeMs, size: info.size });
+    }
+    const rollouts = await readdir(sessions, { recursive: true, withFileTypes: true }).catch(() => []);
+    await Promise.all(rollouts.filter(e => e.isFile() && /^rollout-.*\.jsonl$/.test(e.name))
+      .map(e => consider(join(e.parentPath, e.name), 'codex')));
+    const conversations = await readdir(brain, { withFileTypes: true }).catch(() => []);
+    await Promise.all(conversations.filter(e => e.isDirectory()).map(e =>
+      consider(join(brain, e.name, '.system_generated', 'logs', 'transcript.jsonl'), 'antigravity', e.name)));
+    const current = new Set(files.map(file => file.path));
+    for (const path of cache.keys()) if (!current.has(path)) cache.delete(path);
+    for (const { path, provider, id, mtimeMs, size } of files.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
+      let entry = cache.get(path);
+      if (!entry || entry.mtimeMs !== mtimeMs || entry.size !== size) {
+        const data = await dailyCounters(path, provider, id, mtimeMs).catch(() => null);
+        if (!data) continue;
+        entry = { ...data, mtimeMs, size };
+        cache.set(path, entry);
+      }
+      if (seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      for (const day of days) {
+        const tokens = entry.totals.get(day.date);
+        if (tokens) { day.tokens += tokens; day.sessions++; }
+      }
+    }
+    const todayTokens = days.at(-1).tokens;
+    // Illustrative blended rate of $1 per million tokens, independent of subscription billing.
+    return { todayTokens, weekTokens: days.reduce((n, d) => n + d.tokens, 0),
+      estimatedUsd: todayTokens / 1e6, days };
+  }
+  return () => pending ??= collect().finally(() => { pending = null; });
+}
+
 export function createServer(options = {}) {
   const { dataDir = defaultDataDir, webRoot = join(root, 'web'), background = true } = options;
   const { config, publicConfig, saveConfig } = createConfig(options);
@@ -130,6 +223,17 @@ export function createServer(options = {}) {
   const deskbox = createDeskboxAdapter({ config, saveConfig });
   const remote = createRemoteAdapter({ mockWorker: options.mockWorker, config, deskbox, db, getPort });
   const codex = createCodexAdapter({ ...options, config, db, emit });
+  const media = createMediaAdapter(options);
+  const { weather } = createWeatherAdapter(options);
+  const usage7d = createUsageReader(options);
+  let cliCheck, cliCheckedAt = 0;
+  function cliReady() {
+    if (Date.now() - cliCheckedAt > 60000) {
+      cliCheckedAt = Date.now();
+      cliCheck = codex.smokeTest().then(result => result.status === 'ok', () => false);
+    }
+    return cliCheck;
+  }
   const antigravity = createAntigravityAdapter({ ...options, config, db, emit });
   const adapters = { db_fts5: db, codex_adapter: codex, antigravity_adapter: antigravity,
     system_adapter: system, deskbox_adapter: deskbox, remote_adapter: remote, auth_qr: auth };
@@ -325,9 +429,12 @@ export function createServer(options = {}) {
           clients.add(res);
           res.once('close', () => clients.delete(res));
           return;
+        case '/api/media/now-playing': return reply(await media.nowPlaying());
+        case '/api/weather': return reply(await weather(Object.fromEntries(query)));
+        case '/api/ai/usage/7d': return reply(await usage7d());
         case '/api/overview':
           await refreshSessions(10000);
-          return reply(overview());
+          return reply({ ...overview(), codexReady: await cliReady() });
         case '/api/ai/sessions': {
           const provider = query.get('provider') || 'all';
           const q = query.get('q') || '', limit = limitOf(query);
@@ -392,6 +499,7 @@ export function createServer(options = {}) {
       const cancel = /^\/api\/ai\/jobs\/([^/]+)\/cancel$/.exec(path);
       if (cancel) return reply(await codex.cancelJob(decode(cancel[1])));
       switch (path) {
+        case '/api/media/control': return reply(await media.control(body));
         case '/api/auth/regenerate':
           if (!access.local) fail(403, 'Regeneration is local only');
           auth.regenerate();

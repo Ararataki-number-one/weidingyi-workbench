@@ -1,22 +1,23 @@
 package dev.weidingyi.workbench
 
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import android.os.Build
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.*
-import kotlinx.coroutines.*
 
 enum class ThemeMode(val title: String) {
     system("跟随系统"),
@@ -25,63 +26,36 @@ enum class ThemeMode(val title: String) {
     warmStudio("暖砂创作者"),
 }
 
-class Palette(vararg hex: Long) {
-    private val colors = hex.map { Color(it) }
-    val canvas = colors[0]
-    val sidebar = colors[1]
-    val card = colors[2]
-    val raised = colors[3]
-    val ink = colors[4]
-    val sub = colors[5]
-    val line = colors[6]
-    val accent = colors[7]
-    val good = colors[8]
-    val bad = colors[9]
-    val warn = colors[10]
+class Palette(
+    val canvas: Color, val card: Color, val chat: Color, val incoming: Color,
+    val ink: Color, val sub: Color, val accent: Color, val good: Color, val bad: Color,
+    val warn: Color, val night: Boolean = false,
+) {
+    val line = ink.copy(alpha = .11f)
+    val raised = ink.copy(alpha = if (night) .12f else .058f)
+    val running = if (night) Color(0xFF70B5FF) else Color(0xFF0E4FB5)
+    val blue = if (night) Color(0xFF1F5EC4) else Color(0xFF0E4FB5)
+    val outgoing = Brush.verticalGradient(
+        if (night) listOf(Color(0xFF1F5EC4), Color(0xFF134191), Color(0xFF0B285E))
+        else listOf(Color(0xFF2265CE), Color(0xFF134DB2), Color(0xFF0B3584))
+    )
 }
 
-val light =
-    Palette(
-        0xFFF5F5F7,
-        0xFFFAFAFC,
-        0xFFFFFFFF,
-        0xFFF5F5F7,
-        0xFF1D1D1F,
-        0xFF6E6E73,
-        0x14000000,
-        0xFF0071E3,
-        0xFF188444,
-        0xFFD70015,
-        0xFFD97706,
-    )
-val dark =
-    Palette(
-        0xFF0B0F17,
-        0xFF0D121C,
-        0xFF141C2B,
-        0xFF1A2436,
-        0xFFE6EEF8,
-        0xFF94A3B8,
-        0x2994A3B8,
-        0xFF2997FF,
-        0xFF30D158,
-        0xFFFF453A,
-        0xFFF59E0B,
-    )
-val warm =
-    Palette(
-        0xFFF6EFE2,
-        0xFFECE2D0,
-        0xFFFBF7EF,
-        0xFFEFE6D5,
-        0xFF2F2418,
-        0xFF6B5842,
-        0x29785C36,
-        0xFF9A5B13,
-        0xFF3C7D44,
-        0xFFC92A2A,
-        0xFFB45309,
-    )
+val light = Palette(
+    Color(0xFFF2F2F7), Color.White, Color.White, Color(0xFFE9E9EB),
+    Color.Black, Color(0xFF85858B), Color(0xFF0E4FB5), Color(0xFF208038),
+    Color(0xFFDB3D3B), Color(0xFFD97706),
+)
+val dark = Palette(
+    Color.Black, Color(0xFF1C1C1E), Color.Black, Color(0xFF232326),
+    Color.White, Color(0xFF98989F), Color(0xFF70B5FF), Color(0xFF30D158),
+    Color(0xFFEB5C59), Color(0xFFF59E0B), night = true,
+)
+val warm = Palette(
+    Color(0xFFEAE0CE), Color(0xFFFBF7EF), Color(0xFFFBF7EF), Color(0xFFEFE6D5),
+    Color(0xFF2F2418), Color(0xFF6B5842), Color(0xFF9A5B13), Color(0xFF208038),
+    Color(0xFFDB3D3B), Color(0xFFB45309),
+)
 val colors = staticCompositionLocalOf { light }
 val p: Palette
     @Composable get() = colors.current
@@ -124,7 +98,8 @@ fun Theme(mode: ThemeMode, content: @Composable () -> Unit) {
 @Composable
 fun Page(block: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)
+            .padding(bottom = if (nav.search) 0.dp else 78.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         content = block,
     )
@@ -138,8 +113,7 @@ fun Bento(
 ) {
     Surface(
         mod.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(0.75.dp, p.line),
+        shape = RoundedCornerShape(18.dp),
         color = p.card,
     ) {
         Column(
@@ -222,91 +196,70 @@ fun Bar(fraction: Float, tint: Color) {
 }
 
 @Composable
-fun RowScope.MetricTile(
-    title: String,
-    icon: ImageVector,
-    value: String,
-    progress: Float,
-    caption: String,
-    tint: Color,
+fun Dot(tint: Color) = Box(Modifier.size(7.dp).background(tint, CircleShape))
+
+@Composable
+fun LargeTitle(title: String) =
+    Text(title, fontWeight = FontWeight.Bold, fontSize = 32.sp, lineHeight = 40.sp)
+
+@Composable
+fun Glass(
+    modifier: Modifier = Modifier,
+    backdrop: GraphicsLayer? = null,
+    content: @Composable RowScope.() -> Unit,
 ) {
-    Bento(Modifier.weight(1f)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Hint(title)
-            Spacer(Modifier.weight(1f))
-            Icon(icon, null, Modifier.size(18.dp), tint)
+    val night = p.night
+    val base = p.card
+    val fill = Brush.verticalGradient(listOf(
+        base.copy(alpha = if (night) .93f else .79f),
+        p.canvas.copy(alpha = if (night) .78f else .61f),
+        base.copy(alpha = .78f),
+    ))
+    Box(modifier.shadow(5.dp, CircleShape, clip = false,
+        ambientColor = Color.Black.copy(alpha = .16f), spotColor = Color.Black.copy(alpha = .12f))
+        .clip(CircleShape)
+        .border(.6.dp, Brush.verticalGradient(listOf(
+            Color.White.copy(alpha = if (night) .38f else .98f), p.line, base
+        )), CircleShape)) {
+        if (backdrop != null && Build.VERSION.SDK_INT >= 31) {
+            Canvas(Modifier.matchParentSize().graphicsLayer {
+                renderEffect = BlurEffect(13.dp.toPx(), 13.dp.toPx(), TileMode.Clamp)
+            }) {
+                // Dock and page share a bottom center anchor, with a 12 dp lift.
+                translate((size.width - backdrop.size.width) / 2f,
+                    size.height + 12.dp.toPx() - backdrop.size.height) { drawLayer(backdrop) }
+            }
         }
-        Text(
-            value,
-            style =
-                TextStyle(
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    fontFeatureSettings = "tnum",
-                ),
-            maxLines = 1,
-        )
-        Bar(progress, tint)
-        Hint(caption)
+        Row(Modifier.background(fill), verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
 
 @Composable
-fun StatusPill(label: String, online: Boolean) {
-    val alpha by
-        rememberInfiniteTransition(label = "online")
-            .animateFloat(
-                0.35f,
-                1f,
-                infiniteRepeatable(tween(950), RepeatMode.Reverse),
-                label = "pulse",
-            )
-    val tint = if (online) p.good else p.warn
-    Row(
-        Modifier.background(tint.copy(alpha = .11f), CircleShape).padding(10.dp, 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(6.dp).background(tint.copy(alpha = alpha), CircleShape))
-        Spacer(Modifier.width(6.dp))
-        Text(label, color = tint, fontSize = 12.sp)
+fun GlassButton(icon: Int, label: String, click: () -> Unit) {
+    Glass {
+        IconButton(click, Modifier.size(44.dp)) {
+            Icon(painterResource(icon), label, Modifier.size(22.dp))
+        }
     }
 }
 
-val tabs = listOf("总览", "AI 对话", "远程控屏", "桌面互通", "设置")
+val tabs = listOf("工作台", "控屏", "桌面", "机房")
 
 @Composable
-fun CompactDock(tab: Int, select: (Int) -> Unit) {
-    val icons =
-        listOf(
-            Icons.Default.Home,
-            Icons.Default.Email,
-            Icons.Default.PlayArrow,
-            Icons.AutoMirrored.Filled.List,
-            Icons.Default.Settings,
-        )
-    Surface(
-        Modifier.padding(12.dp, 8.dp),
-        color = p.sidebar,
-        shape = CircleShape,
-        shadowElevation = 6.dp,
-        border = BorderStroke(.75.dp, p.line),
-    ) {
-        Row(Modifier.padding(5.dp)) {
+fun CompactDock(tab: Int, backdrop: GraphicsLayer?, select: (Int) -> Unit) {
+    val icons = listOf(R.drawable.ic_chat, R.drawable.ic_screen, R.drawable.ic_box, R.drawable.ic_chip)
+    Glass(Modifier.padding(bottom = 12.dp).widthIn(max = 352.dp).fillMaxWidth(.88f), backdrop) {
+        Row(Modifier.padding(4.dp)) {
             tabs.forEachIndexed { i, label ->
-                val tint = if (i == tab) p.accent else p.sub
                 Column(
-                    Modifier.weight(1f)
-                        .background(
-                            if (i == tab) tint.copy(alpha = .12f) else Color.Transparent,
-                            CircleShape,
-                        )
-                        .clickable { select(i) }
-                        .padding(vertical = 7.dp),
+                    Modifier.weight(1f).clip(CircleShape)
+                        .background(if (i == tab) p.ink.copy(alpha = .085f) else Color.Transparent)
+                        .clickable { select(i) }.padding(vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(icons[i], null, Modifier.size(21.dp), tint)
-                    Text(label, fontSize = 11.sp, color = tint, maxLines = 1)
+                    Icon(painterResource(icons[i]), null, Modifier.size(25.dp), tint = p.ink)
+                    Text(label, fontSize = 10.sp, lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold, color = p.ink, maxLines = 1)
                 }
             }
         }

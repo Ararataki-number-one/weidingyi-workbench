@@ -18,7 +18,8 @@ import androidx.compose.ui.unit.*
 fun MarkdownText(content: String) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = p.accent.copy(alpha = .12f))
+    val ink = LocalContentColor.current
+    val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = ink.copy(alpha = .09f))
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         remember(content) { parseMarkdown(content) }.forEach { block ->
             when (block) {
@@ -41,7 +42,7 @@ fun MarkdownText(content: String) {
                 }
                 is MarkdownBlock.Line -> if (block.spans.isEmpty()) Spacer(Modifier.height(4.dp))
                 else Row {
-                    if (block.marker.isNotEmpty()) Text(block.marker + "  ", color = p.accent)
+                    if (block.marker.isNotEmpty()) Text(block.marker + "  ", color = ink.copy(alpha = .62f))
                     Text(buildAnnotatedString {
                         block.spans.forEach {
                             when {

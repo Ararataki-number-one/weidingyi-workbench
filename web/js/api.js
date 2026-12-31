@@ -30,7 +30,10 @@ export const themes = {
   obsidianDark: '曜石深色',
   warmStudio: '暖砂创作者',
 };
+export const usage7d = () => api('ai/usage/7d');
 const paths = {
+  theme: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M12 2v20M12 5a7 7 0 0 1 0 14z',
+  island: 'M7 6h10a6 6 0 1 1 0 12H7A6 6 0 1 1 7 6zM16 12h1',
   overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   ai: 'M3 6a3 3 0 013-3h12a3 3 0 013 3v9a3 3 0 01-3 3H9l-6 4zM8 9h8M8 13h5',
   desktop: 'm3 7 9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M8 5l9 5',

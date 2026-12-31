@@ -1,44 +1,14 @@
+import { $, state, icon, esc, speed, send, api } from './api.js';
 import {
-  $,
-  $$,
-  state,
-  icon,
-  esc,
-  pct,
-  speed,
-  chart,
-  copy,
-  clipboard,
-  send,
-  api,
-  refreshProductivity,
-} from './api.js';
-import {
-  invoke,
-  listen,
-  fail,
-  subscribe,
-  saveNative,
+  invoke, listen, fail, subscribe, saveNative, cover, eq, transport, volume, progress,
+  mediaPlayer, forecast, sky, deg, hm, chance,
 } from './native-bridge.js';
 
-const labels = {
-  ai: 'AI 动态',
-  net: '实时网速',
-  sys: '硬件负载',
-  timer: '专注计时',
-  clip: '跨端剪贴板',
-};
+const labels = {music:'音乐',timer:'专注计时',weather:'天气',ai:'AI 极速派活'};
 const requested = new URLSearchParams(location.search).get('pill');
-const pill = Object.hasOwn(labels, requested) ? requested : null;
-const main = $('main');
-main.innerHTML = '<header></header><section hidden></section>';
-const header = $('header'),
-  panel = $('section');
-let opened,
-  drag,
-  moving,
-  detached = '',
-  clips = [];
+const pill = Object.hasOwn(labels,requested) ? requested : null;
+const main = $('main'), header = $('header'), panel = $('section');
+let opened, drag, moving, detached, weather = {}, weekly = false, paintMusic, refreshWeather;
 const timerKey = 'weidingyi.focus';
 let timer = JSON.parse(localStorage.getItem(timerKey) || 'null') || {
   left: 1500,
@@ -51,109 +21,129 @@ const clock = () =>
   [Math.floor(left() / 60), left() % 60]
     .map((n) => String(n).padStart(2, '0'))
     .join(':');
+
 function paint() {
-  const {
-    ai = {},
-    clipboard: clip = {},
-    network = {},
-    cpu = {},
-    memory = {},
-  } = state.summary;
-  const pair = (a, b) =>
-    '<span>' + esc(a) + '</span><small>' + esc(b) + '</small>';
-  const values = {
-    ai: pair('C ' + (ai.codex ?? '—'), 'AG ' + (ai.antigravity ?? '—')),
-    net: pair('↑ ' + speed(network.txBps), '↓ ' + speed(network.rxBps)),
-    sys: pair('CPU ' + pct(cpu.percent), 'RAM ' + pct(memory.percent)),
-    timer: clock(),
-    clip: String(clip.count ?? state.productivity.clipboard.length),
-  };
-  for (const b of $$('[data-id]')) {
-    $('b', b).innerHTML = values[b.dataset.id];
-    b.classList.toggle('live', b.dataset.id === 'ai' && ai.active > 0);
-  }
-  if (!opened) return;
-  if ($('#plot')) $('#plot').innerHTML = chart(opened === 'net');
-  if ($('#reading')) $('#reading').innerHTML = values[opened];
+  const {ai={},network={}} = state.summary;
+  const activity = `<i class="pulse"></i>C ${ai.codex || 0} · AG ${ai.antigravity || 0}`;
+  if ($('#counts')) $('#counts').innerHTML = activity;
+  if ($('#rate')) $('#rate').textContent = '↓ ' + speed(network.rxBps);
+  if ($('#summary')) $('#summary').textContent = `Codex ${ai.codex || 0}　Antigravity ${ai.antigravity || 0}　活跃会话`;
+  if ($('#time')) $('#time').textContent = clock();
   if ($('#clock')) {
+    const running = timer.end && left();
     $('#clock').textContent = clock();
-    $('#play').textContent = left() && timer.end ? '暂停' : '开始';
+    $('#play').textContent = running ? '暂停' : left() < (timer.total || 1500) && left() ? '继续' : '开始';
+    $('#phase').textContent = running ? '正在倒计时' : !left() ? '计时结束' : '专注计时';
+    $('#ring').setAttribute('stroke-dasharray', (100*left()/(timer.total || 1500))+' 100');
+    $('#duration').textContent = (timer.minutes || 25) + 'm';
   }
-  if ($('#preview')) $('#preview').textContent = ai.preview || '发起新任务';
-  if ($('#snippet')) $('#snippet').textContent = clip.preview || '暂无记录';
 }
-function strip() {
-  const ids = pill
-    ? [pill]
-    : Object.keys(labels).filter((k) => !state.desktop.nativeDetached?.[k]);
-  if (header.children.length && detached === ids.join()) return;
+function forecastTable() {
+  const w = weather, day = w.daily?.[0] || {};
+  const data = weekly ? w.daily : w.hourly;
+  const cells = Array.from({length:6},(_,i)=>data?.[i] || {});
+  const position = Math.min(100,Math.max(0,100*(w.temperature-day.min)/(day.max-day.min) || 0));
+  const rows = [
+    [weekly?'日期':'当地时间', v=>weekly ? esc(v.date?.slice(5) || '—') : esc(hm(v.time))],
+    ['天气',v=>sky(v)],
+    [weekly?'最高':'气温',v=>deg(weekly?v.max:v.temperature)],
+    [weekly?'最低':'降水概率',v=>weekly?deg(v.min):esc(chance(v))],
+    [weekly?'紫外线':'雨量 mm',v=>esc(weekly ? v.uv ?? '—' : v.precipitation?.toFixed(1) ?? '—')],
+  ];
+  return `<div class="atmosphere ${/雨|雷/.test(w.text)?'rain':''}"></div>
+    <div class="conditions">${sky(w,46)}
+      <div>${esc(w.city)} <strong>${deg(w.temperature)}</strong><small>${esc(w.text || '正在更新')}　体感 ${deg(w.feelsLike)}</small></div>
+      <div class="range"><span>最低<br>${deg(day.min)}</span><span>最高<br>${deg(day.max)}</span><i style="--at:${position}%"></i></div>
+    </div>
+    <table>${rows.map(([title,fn])=>`<tr><th>${title}</th>${cells.map((v,i)=>'<td>'+fn(v,i)+'</td>').join('')}</tr>`).join('')}</table>
+    <footer><button id="refresh">${icon('refresh',14)} ${esc(hm(w.time))} 更新</button><button id="week">${weekly?'逐时预报':'未来6天'}</button></footer>`;
+}
+function paintWeather() {
+  if ($('#sky')) $('#sky').innerHTML = sky(weather) + deg(weather.temperature);
+  if (opened === 'weather') $('#forecast').innerHTML = forecastTable();
+}
+const ear = '<svg class="join" viewBox="0 0 32 22" width="32" height="22"><path fill="#000" d="M0 22Q19 22 15 12Q13 6 13 0H32V22Z"/></svg>';
+function strip(force=false) {
+  const ids = pill ? [pill] : Object.keys(labels).filter(k=>!state.desktop.nativeDetached?.[k] && k!==opened);
+  if (!force && detached===ids.join()) return;
   detached = ids.join();
-  header.innerHTML =
-    ids
-      .map(
-        (k) =>
-          `<button data-id="${k}" title="${labels[k]} · 点击展开，向下拖出">${icon(k === 'ai' ? 'spark' : k === 'sys' ? 'cpu' : k, 16)}<b></b></button>`,
-      )
-      .join('') || '<button id="home">未定义 · 打开工作台</button>';
-  if (pill)
-    header.insertAdjacentHTML(
-      'beforeend',
-      '<button title="融合回岛" id="fuse">' + icon('merge') + '</button>',
-    );
+  const pieces = {
+    music:cover+'<span class="track">暂无播放</span>'+eq,
+    timer:icon('timer',21)+'<span id="time"></span>',
+    weather:'<span id="sky"></span>',
+    ai:'<span id="counts"></span><small id="rate"></small>',
+  };
+  const wasHidden = header.hidden;
+  header.hidden = !!opened && !ids.length;
+  header.innerHTML = (opened ? ear : '') + (ids.map(k=>
+    `<button data-id="${k}" title="${labels[k]} · 点击展开，向下拖出">${pieces[k]}</button>`).join('')
+    || '<button id="home">未定义 · 打开工作台</button>') +
+    (pill ? '<button title="融合回岛" id="fuse">'+icon('merge',16)+'</button>' : '') +
+    (opened ? ear : '');
   paint();
+  paintMusic?.();
+  paintWeather();
+  if (opened && !force && wasHidden !== header.hidden) resizePanel(opened).catch(fail);
+  if (!opened) {
+    const width = pill ? 220 : (ids.length ? ids.reduce((n,k)=>n+({music:152,timer:89,weather:72,ai:163})[k],44) : 200);
+    invoke('island_set_bounds',{width,height:66}).catch(fail);
+  }
+}
+const timerPanel = `<div class="focus">
+  <div class="dial"><svg viewBox="0 0 60 60"><circle cx="30" cy="30" r="27" stroke="#1b1b1b"/><circle id="ring" cx="30" cy="30" r="27" pathLength="100" stroke="currentColor" transform="rotate(-90 30 30)"/></svg>${icon('timer',27)}</div>
+  <div><strong id="clock"></strong><small id="phase"></small></div>
+  <button id="preset" title="切换计时长度">${icon('timer',17)}<span id="duration"></span></button></div>
+  <div class="transport"><button id="play"></button><button id="reset">重置</button><button id="plus">+1 分钟</button></div>`;
+const musicPanel = `<div class="now">${cover}<div><div class="track"></div><small class="artist"></small></div>
+  <button class="sound" data-control="play_pause" title="播放或暂停">${eq}</button></div>
+  ${progress}${volume}${transport()}`;
+const aiPanel = `<div class="row"><i class="pulse"></i><b id="summary"></b></div><div id="sessions"></div>
+  <form><textarea required name="prompt" placeholder="输入消息或分派任务…"></textarea>
+  <div class="row"><select name="provider"><option value="codex">Codex</option><option value="antigravity">Antigravity</option></select>
+  <button type="button" id="home">打开主工作台 ${icon('open',14)}</button><button class="primary">发送</button></div></form>`;
+let sessions = [];
+async function loadSessions() {
+  const {sessions:entries} = await api('ai/sessions?limit=80');
+  if (!$('#sessions')) return;
+  sessions = entries.filter(s=>s.status==='running');
+  $('#sessions').innerHTML = sessions.map((s,i)=>`<button data-session="${i}">${icon(s.provider,16)} ${esc(s.title || s.preview || s.id)}</button>`).join('') || '<small>暂无活跃会话</small>';
+}
+function resizePanel(id) {
+  const height = {music:246,timer:174,weather:266,ai:268}[id] + 22 + (header.hidden ? 0 : 36);
+  return invoke('island_set_bounds',{width:494,height});
 }
 async function expand(id) {
   opened = id;
-  const [width, height] = id
-    ? pill
-      ? [390, 360]
-      : [500, 380]
-    : pill
-      ? [220, 78]
-      : [500, 56];
-  await invoke('island_set_bounds', { width, height });
+  main.classList.toggle('open', !!id);
   panel.hidden = !id;
-  if (!id) {
-    panel.replaceChildren();
-    return;
-  }
-  const content = {
-    ai: '<p id="preview"></p><form><select name="provider"><option value="codex">Codex</option><option value="antigravity">Antigravity</option></select><textarea required name="prompt" placeholder="输入消息或分派任务…"></textarea><button class="primary">发送</button></form>',
-    sys: '<div id="reading"></div><div id="plot"></div>',
-    net: '<div id="reading"></div><div id="plot"></div>',
-    timer:
-      '<strong id="clock"></strong><div class="row"><button class="primary" id="play"></button><button id="reset">重置</button></div>',
-    clip: '<p id="snippet"></p><button id="pull">从电脑拉取</button><div id="clips"></div>',
-  };
-  panel.innerHTML = `<div class="row"><h2>${labels[id]}</h2><button id="close" title="收起">${icon('x')}</button></div><article>${content[id]}</article><button id="home">打开主工作台 ${icon('open', 15)}</button>`;
-  paint();
-  if (id === 'clip') await showClips();
-  if (id === 'ai')
-    $('form').onsubmit = async (e) => {
+  panel.className = id || '';
+  panel.innerHTML = id ? '<button id="close" title="收起" aria-label="收起"></button>' +
+    ({timer:timerPanel, music:musicPanel, weather:'<div id="forecast"></div>',ai:aiPanel})[id] : '';
+  strip(true);
+  if (!id) return;
+  await resizePanel(id);
+  if (id !== 'ai' || opened !== id) return;
+  const form = $('form');
+  form.elements.prompt.focus();
+  form.onkeydown = e=>{
+    if (e.target.name==='prompt' && e.key==='Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      const f = e.currentTarget;
-      const b = $('button', f);
-      b.disabled = true;
-      try {
-        await send(Object.fromEntries(new FormData(f)));
-        f.elements.prompt.value = '';
-      } catch (err) {
-        fail(err);
-      } finally {
-        b.disabled = false;
-      }
-    };
-}
-async function showClips() {
-  await refreshProductivity();
-  clips = state.productivity.clipboard;
-  if ($('#clips'))
-    $('#clips').innerHTML = clips
-      .map(
-        (c, i) =>
-          `<button data-copy="${i}">${icon('copy', 14)} ${esc(c.text)}</button>`,
-      )
-      .join('');
+      form.requestSubmit();
+    }
+  };
+  form.onsubmit = async e=>{
+    e.preventDefault();
+    const b = $('.primary',form);
+    if (b.disabled || !form.elements.prompt.value.trim()) return;
+    b.disabled = true;
+    try {
+      await send(Object.fromEntries(new FormData(form)));
+      form.elements.prompt.value = '';
+      await loadSessions();
+    } catch(err) { fail(err); }
+    finally { b.disabled=false; }
+  };
+  await loadSessions();
 }
 const savePosition = (value) =>
   saveNative({ nativeDetached: { [pill]: value } });
@@ -223,56 +213,43 @@ main.onclick = async (e) => {
       });
     if (b.id === 'close') await expand(null);
     if (b.id === 'fuse') await fuse();
-    if (b.id === 'pull') {
-      await clipboard('pull');
-      await showClips();
-    }
-    if (b.dataset.copy) await copy(clips[b.dataset.copy].text);
-    if (['play', 'reset'].includes(b.id)) {
-      timer =
-        b.id === 'reset'
-          ? { left: 1500 }
-          : timer.end && left()
-            ? { left: left() }
-            : { end: Date.now() + (left() || 1500) * 1000 };
+
+    if (b.id === 'refresh') await refreshWeather();
+    if (b.id === 'week') { weekly = !weekly; paintWeather(); }
+    if (b.dataset.session) await invoke('open_search_result',{target:sessions[b.dataset.session]});
+    if (['play','reset','plus','preset'].includes(b.id)) {
+      let minutes = timer.minutes || 25;
+      if (b.id==='preset') minutes = ({25:45,45:60,60:5,5:15,15:25})[minutes] || 25;
+      if (b.id==='reset' || b.id==='preset') timer={left:minutes*60,total:minutes*60,minutes};
+      if (b.id==='plus') {
+        timer.total = (timer.total || 1500)+60;
+        if (timer.end && left()) timer.end += 60000;
+        else timer = {...timer,left:left()+60,end:null};
+      }
+      if (b.id==='play') {
+        const remaining = left();
+        if (!remaining) timer.total = minutes*60;
+        timer = {...timer,left:remaining,end:timer.end && remaining ? null : Date.now()+(remaining || timer.total)*1000};
+      }
       localStorage.setItem(timerKey, JSON.stringify(timer));
       paint();
     }
-  } catch (err) {
-    fail(err);
-  }
+  } catch(err) { fail(err); }
 };
-function update(name, data) {
-  if (name === 'layout') strip();
-  if (name === 'metrics') {
-    const { cpu, memory, network } = data;
-    state.samples.push({
-      cpu: +cpu.percent || 0,
-      ram: +memory.percent || 0,
-      rx: +network.rxBps || 0,
-      tx: +network.txBps || 0,
-    });
-    if (state.samples.length > 30) state.samples.shift();
-  }
-  if (['metrics', 'island_update'].includes(name))
-    Object.assign(state.summary, data);
-  if (name === 'clipboard_update' && opened === 'clip') showClips().catch(fail);
-  paint();
-}
 if (window.__TAURI_INTERNALS__) {
-  window.addEventListener('storage', (e) => {
-    if (e.key === timerKey && e.newValue) {
-      timer = JSON.parse(e.newValue);
-      paint();
-    }
+  if (!pill || pill==='music') paintMusic = mediaPlayer();
+  if (!pill || pill==='weather') refreshWeather = forecast(w=>{weather=w; paintWeather();});
+  window.addEventListener('storage',e=>{
+    if (e.key===timerKey && e.newValue) {timer=JSON.parse(e.newValue); paint();}
   });
-  subscribe(update);
-  api('overview')
-    .then((v) => update('island_update', v))
-    .catch(fail);
-  listen('island:magnetic', (v) => main.classList.toggle('magnetic', v));
-  document.onkeydown = (e) => {
-    if (e.key === 'Escape') expand(null).catch(fail);
-  };
-  setInterval(paint, 1000);
+  subscribe((name,data)=>{
+    if (name==='layout') strip();
+    if (['metrics','island_update'].includes(name)) Object.assign(state.summary,data);
+    paint();
+  });
+  api('overview').then(v=>{Object.assign(state.summary,v);paint();}).catch(fail);
+  listen('island:magnetic',v=>main.classList.toggle('magnetic',v));
+  document.onkeydown = e=>{if (e.key==='Escape') expand(null).catch(fail);};
+  setInterval(paint,1000);
+  setInterval(()=>{if (opened==='ai') loadSessions().catch(fail);},10000);
 }

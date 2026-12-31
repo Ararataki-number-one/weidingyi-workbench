@@ -23,7 +23,7 @@ Gradle Wrapper 已包含在工程中。APK 在 app/build/outputs/apk 的 debug �
 |ANDROID_KEY_ALIAS|签名别名|
 |ANDROID_KEY_PASSWORD|私钥密码|
 
-本机使用环境变量 SIGNING_FILE、STORE_PASSWORD、KEY_ALIAS、KEY_PASSWORD。缺少 SIGNING_FILE 时，Release 使用构建机自动生成的调试密钥，仍为非调试构建。临时密钥不保证跨构建一致，不能用于持续覆盖升级。请妥善保管固定签名库。versionCode 使用工作流运行序号，versionName 取 v 标签去除首字母后的值，其他构建默认 1.0.0。
+本机使用环境变量 SIGNING_FILE、STORE_PASSWORD、KEY_ALIAS、KEY_PASSWORD。缺少 SIGNING_FILE 时，Release 使用构建机自动生成的调试密钥，仍为非调试构建。临时密钥不保证跨构建一致，不能用于持续覆盖升级。请妥善保管固定签名库。versionCode 使用工作流运行序号，versionName 取 v 标签去除首字母后的值，其他构建默认 0.3.0。
 
 ## 连接与安全
 
@@ -36,6 +36,8 @@ Gradle Wrapper 已包含在工程中。APK 在 app/build/outputs/apk 的 debug �
 
 ## Hub 联调
 
-接口清单未指定的细节采用以下约定。登录请求和返回字段为 token。待办、便签和剪贴板使用 text，待办完成字段为 done，单条修改及删除使用集合路径后追加编码后的条目 ID。DeskBox 使用 path 或 rootPath 加 subpath 生成工作目录。SSE 可用 event 名或 JSON type，任务记录可放在 job 中。需与实际电脑端核对这些约定。
+待办和剪贴板使用 text，便签使用 title 和 content。DeskBox 使用 path 或 rootPath 加 subpath 生成工作目录。系统分享文字到 AI 时会打开草稿，确认后才发送。机房使用网关提供的 estimatedUsd 展示今日等效折算，旧网关返回 404 时隐藏用量卡片。
+
+触屏控屏默认请求 8 FPS 的 MJPEG 流，可选 4 或 12 FPS。LIVE 徽章显示本机接收并解码的实际帧率和相邻画面更新间隔。切换到后台或暂停时会断流，流不可用时自动改用快照并定时重连。拖拽模式在松手时一次发送起终点，双指仍可缩放和平移画面。
 
 建议依次验证扫码与手动配对、切换 Wi-Fi 与移动网络、横竖屏点击四角、中文输入、双向剪贴板、任务通知冷启动跳转、WebView 代理 Cookie 与外部应用唤起。MockWebServer 测试覆盖 HTTP 与 SSE 协议，真机联调仍需实际设备和 Hub。

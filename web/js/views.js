@@ -29,6 +29,7 @@ import {
   confirmAction,
   remoteCommand,
   themes,
+  usage7d,
   cancelJob,
   patchAntigravityMeta,
   remoteStreamUrl,
@@ -38,9 +39,9 @@ import { deskbox } from './deskbox.js';
 export const views = {
   overview: '总览',
   ai: 'AI 会话',
-  desktop: '桌面盒子',
-  remote: '电脑与远控',
-  settings: '设置',
+  desktop: '桌面整理',
+  remote: '远程控屏',
+  settings: '机房与设置',
 };
 const go = (view, label) =>
   `<button class="link" data-view="${view}">${label} ${icon('next', 14)}</button>`;
@@ -182,63 +183,151 @@ function paintHardware() {
       ['内存', memCaption(m.memory || {})],
     ]) + diskList(m.disks?.slice(0, 2));
 }
-function tile(glyph, label, value, caption, progress, color) {
-  return `<section class="bento metric-tile ${color}"><div class="tools"><span class="tile-icon">${icon(glyph, 17)}</span>${label}</div><strong>${value}</strong>${bar(progress)}<small class="ellipsis" title="${esc(caption)}">${esc(caption)}</small></section>`;
-}
 function networkCard() {
   return `<section class="bento stack network"><div class="row"><h2>${icon('pulse')} 实时网络</h2><small>最近 30 次采样</small></div><div class="rates"></div><div class="network-chart"></div><div class="row"><small>较早</small><small>现在</small></div></section>`;
 }
+function panelHead(title, sub, view, link) {
+  return `<div class="panel-head"><h2>${title}${sub ? `<span class="panel-sub">${sub}</span>` : ''}</h2>
+    ${view ? `<button class="more-link" data-view="${view}">${link} ›</button>` : ''}</div>`;
+}
 function overview(main) {
-  main.innerHTML = `<div class="metrics"></div><section class="bento recent"><div class="row"><h2>${icon('ai')} 近期 AI 会话</h2>${go('ai', '查看全部')}</div><div id="recent"></div></section>
-<div class="grid bottom">${networkCard()}<section class="bento stack"><div class="row"><h2>${icon('screen')} 电脑状态</h2>${go('remote', '详情')}</div><div id="overview-host"></div></section></div><section class="bento stack pair-card"><div class="row"><h2>${icon('phone')} 手机配对</h2>${go('settings', '管理')}</div>${pairing()}</section>`;
+  main.innerHTML = `<section class="panel">
+    ${panelHead('算力与存储阵列', '点击任意设备进入远程控屏与驻机服务', 'remote', '进入远程控屏')}
+    <div class="fleet-grid" id="fleetGrid"><button class="mach-card" data-view="remote">
+      <span class="mach-stage" aria-hidden="true"></span>
+      <span class="mach-name ellipsis">${esc(host())}</span><span class="mach-role"></span>
+      <span class="mach-metric"><span></span><small>% CPU</small></span>
+      <span class="mach-bar"><i></i></span><span class="mach-foot"></span>
+    </button></div></section>
+    <div class="mid-grid"><section class="panel">
+      ${panelHead('实时协同流水', '<span id="ovFeedSub"></span>', 'ai', '全部会话与消息流')}
+      <div class="kpi-strip" id="ovKpiStrip"></div><div class="feed-list" id="ovFeedList"></div>
+    </section><div class="right-stack">
+      <section class="panel">${panelHead('本机 7 日 Token 用量')}<div id="ovQuotaCard">正在读取用量…</div></section>
+      <section class="panel">${panelHead('守护服务与隧道状态', '', 'settings', '机房与设置')}<div id="ovServices"></div></section>
+    </div></div>
+    <div class="bot-grid"><section class="panel" id="ovStorageCard"></section>
+    <section class="panel" id="ovAppsCard"></section></div>`;
+  main.onclick = e => {
+    const button = e.target.closest('[data-project]');
+    if (!button) return;
+    const box = s.boxes.find(b => b.id === button.dataset.project);
+    if (!box) return;
+    if (button.hasAttribute('data-codex')) emit('navigate', { view: 'ai', cwd: box.path });
+    else {
+      emit('navigate', { view: 'desktop', target: { kind: 'file', id: box.id + '/' } });
+      $$('.folder').find(el => el.dataset.box === box.id)?.scrollIntoView({ block: 'center' });
+    }
+  };
   refreshSessionsUI();
   paintLive();
 }
+const shortTokens = n => n >= 1e8 ? (n / 1e8).toFixed(1) + '亿'
+  : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n);
+async function paintUsage(card) {
+  if (card.busy) return;
+  card.busy = true;
+  try {
+    const { todayTokens, weekTokens, estimatedUsd, days } = await usage7d();
+    const max = Math.max(1, ...days.map(day => day.tokens));
+    card.innerHTML = `<div class="chart-card-body">
+      <div><div class="big-stat">${shortTokens(todayTokens)}<small> 今日 Token 吞吐</small></div>
+      <div class="sub-kv"><span>近 7 日累计 <b>${shortTokens(weekTokens)} Token</b></span>
+      <span title="按每百万 Token 1 美元估算，实际费用以账单为准">今日等效折算 <b>$${estimatedUsd.toFixed(2)}</b></span></div></div>
+      <div class="day-bars">${days.map((day, i) => `
+        <div class="db-col ${i === 6 ? 'is-today' : ''}" title="${esc(day.date)} · ${number(day.tokens)} Token · ${number(day.sessions)} 个会话">
+          <span class="db-val">${shortTokens(day.tokens)}</span>
+          <div class="db-track"><div class="db-fill" style="height:${day.tokens ? Math.max(10, Math.round(day.tokens / max * 100)) : 4}%;opacity:${day.tokens ? 1 : 0.22}"></div></div>
+          <span class="db-lbl">${esc(day.label)}</span></div>`).join('')}</div></div>`;
+  } catch {
+    card.textContent = '用量暂不可用';
+  } finally { card.busy = false; }
+}
+function paintFeed() {
+  const items = [...s.sessions].sort((a, b) =>
+    Number(b.status === 'running') - Number(a.status === 'running') || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  $('#ovFeedList').innerHTML = items.slice(0, 6).map(item => {
+    const active = item.status === 'running';
+    const project = item.cwd?.split(/[\\/]/).filter(Boolean).at(-1) || item.project || item.model;
+    return `<button class="feed-item is-click" data-session="${esc(item.id)}" data-provider="${esc(item.provider)}">
+      <span class="tag ${active ? 'is-run' : ''}">${active ? '运行中' : '近期会话'}</span>
+      <span><span class="feed-title">${esc(item.title || item.preview || '未命名会话')}</span>
+      <span class="feed-meta">${esc([provider(item.provider), host(), project].filter(Boolean).join(' · '))}</span></span>
+      <span class="feed-time">${ago(item.updatedAt)}</span></button>`;
+  }).join('') || empty('暂无会话');
+  paintUsage($('#ovQuotaCard'));
+}
+function paintProjects() {
+  const el = $('#ovAppsCard');
+  if (el.boxes === s.boxes) return;
+  el.boxes = s.boxes;
+  const boxes = s.boxes.filter(box => box.path && !box.virtual && box.type !== 'file');
+  el.innerHTML = panelHead('工作区项目直达', '', 'desktop', '全部 ' + boxes.length + ' 个项目') +
+    (boxes.length ? `<div class="app-grid">${boxes.slice(0, 4).map(box => `
+    <div class="app-tile"><button data-project="${esc(box.id)}" title="${esc(box.path)}">
+      <b class="ellipsis">${esc(box.name || box.path)}</b><span class="app-arrow">›</span></button>
+      <button data-project="${esc(box.id)}" data-codex>用 Codex 在此目录工作</button></div>`).join('')}</div>`
+    : go('desktop', '添加文件夹映射'));
+}
+function paintStorage(disks = []) {
+  const total = disks.reduce((n, d) => n + d.total, 0);
+  const used = disks.reduce((n, d) => n + d.used, 0);
+  const color = i => ['var(--accent)', '#5856d6', '#32ade6', '#ff9500'][i % 4];
+  const sub = total ? `已用 ${bytes(used)} · 可用 ${bytes(total - used)} / 共 ${bytes(total)}` : '';
+  const card = $('#ovStorageCard');
+  const key = JSON.stringify(disks);
+  if (card.disks === key) return;
+  card.disks = key;
+  card.innerHTML = panelHead('存储空间与硬件总览', sub, 'remote', '硬件详情') +
+    (total ? `<div class="storage-bar">${disks.map((d, i) =>
+      `<i style="width:${100 * d.used / total}%;background:${color(i)}"></i>`).join('')}</div>
+    <div class="vol-grid">${disks.map((d, i) => `<div class="vol-item">
+      <span class="vol-left"><i class="vol-dot" style="background:${color(i)}"></i>${esc(d.name)}</span>
+      <span class="vol-right">${pct(d.percent)} · 剩 ${bytes(d.free)}</span></div>`).join('')}</div>`
+      : '<small>等待磁盘采样…</small>');
+}
+function paintCockpit() {
+  const { ai = {}, codexReady, tunnel, meshcentral } = s.summary;
+  const services = [['外网隧道', tunnel?.ready], ['MeshCentral', meshcentral?.ready],
+    ['Codex CLI', codexReady], ['Antigravity', s.ag?.connected]];
+  const on = services.filter(([, ready]) => ready).length;
+  const active = ai.active ?? s.sessions.filter(item => item.status === 'running').length;
+  const pulse = $('#topPulse');
+  if (pulse) pulse.textContent = s.connected === false ? '重新连接中…'
+    : `1 台在线 · ${on} 项服务在岗 · ${active} 个活跃会话`;
+  if (!$('#fleetGrid')) return;
+  const { cpu, memory, network } = s.metrics;
+  $('.mach-name').textContent = host();
+  $('.mach-role').textContent = `↓ ${speed(network?.rxBps)} · ↑ ${speed(network?.txBps)}`;
+  $('.mach-metric span').textContent = number(cpu?.percent);
+  $('.mach-bar i').style.width = Math.min(100, Math.max(0, cpu?.percent || 0)) + '%';
+  $('.mach-foot').textContent = `内存 ${bytes(memory?.used)} · ${on} 在岗`;
+  const recent = s.sessions.filter(item => Date.now() - Date.parse(item.updatedAt) < 86400000).length;
+  $('#ovFeedSub').textContent = `${active} 个会话正在执行 · 24h 流转 ${recent} 个`;
+  const jobs = s.jobs.filter(job => job.status === 'running').length;
+  $('#ovKpiStrip').innerHTML = [['活跃会话', active, '/ ' + recent], ['在岗服务', on, '项'],
+    ['桌面盒子', s.boxes.length, '个'], ['运行中任务', Math.max(jobs, ai.runningJobs || 0), '项']]
+    .map(([title, value, unit]) => `<div class="kpi-cell"><span>${title}</span><b>${value}<small>${unit}</small></b></div>`).join('');
+  $('#ovServices').innerHTML = `<div class="big-stat">${on}<small> / 4 在岗</small></div>
+    <div class="sub-kv service-list">${services.map(([name, ready]) =>
+      `<span>${name} <b>${ready ? '在岗' : '离线'}</b></span>`).join('')}</div>`;
+  paintStorage(s.metrics.disks);
+  paintProjects();
+}
 export function paintLive() {
   paintHardware();
-  const m = s.metrics,
-    { ai = {}, cpu = {}, memory = {}, network = {}, todos, deskboxCount } = s.summary;
-  const count = typeof todos === 'object' ? (todos?.pending ?? todos?.total) : todos;
-  if ($('.metrics')) {
-    $('.metrics').innerHTML =
-      tile(
-        'spark',
-        '活跃 AI 会话',
-        number(ai.active),
-        'Codex ' + number(ai.codex) + ' · Antigravity ' + number(ai.antigravity),
-        (100 * ai.active) / Math.max(1, s.sessions.length),
-        'blue',
-      ) +
-      tile('cpu', 'CPU 负载', pct(cpu.percent), m.cpu?.model || '等待硬件信息', cpu.percent, 'purple') +
-      tile('ram', '内存占用', pct(memory.percent), memCaption(m.memory || {}), memory.percent, 'teal') +
-      tile(
-        'desktop',
-        '桌面盒子',
-        number(deskboxCount),
-        number(count) + ' 项待办 · ' + number(s.summary.notes) + ' 条便签',
-        (100 * s.productivity.todos.filter((t) => t.done || t.completed).length) /
-          Math.max(1, s.productivity.todos.length),
-        'orange',
-      );
-    $('#overview-host').innerHTML =
-      `<strong>${esc(host())}</strong>` +
-      rows([
-        ['运行时间', elapsed()],
-        ['数据源', m.source],
-        ['运行任务', ai.runningJobs],
-      ]) +
-      diskList(m.disks?.slice(0, 1));
-  }
+  paintCockpit();
+  const m = s.metrics, network = m.network || {};
   if ($('.network-chart')) {
     $('.network .rates').innerHTML =
       `<span>下载 <b>${speed(network.rxBps)}</b></span><span>上传 <b>${speed(network.txBps)}</b></span>`;
     $('.network-chart').innerHTML = chart(true);
   }
   if ($('#telemetry')) telemetry(m);
-  if ($('#folders')) refreshFolders();
+  if ($('#composer #folders')) refreshFolders();
 }
 export function refreshSessionsUI() {
-  if ($('#recent')) $('#recent').innerHTML = sessions(s.sessions.slice(0, 5));
+  if ($('#ovFeedList')) paintFeed();
   const q = $('#filter-ai')?.value.toLowerCase() || '';
   if ($('#all-sessions'))
     $('#all-sessions').innerHTML = sessions(

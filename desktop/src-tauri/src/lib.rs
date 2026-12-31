@@ -1,5 +1,48 @@
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+pub fn validate_installer_path(
+    candidate: &Path,
+    allowed_dir: &Path,
+) -> Result<PathBuf, &'static str> {
+    fn valid_name(path: &Path) -> bool {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("weidingyi-desktop-setup") && !name.contains(':'))
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    }
+
+    let dir = allowed_dir
+        .symlink_metadata()
+        .map_err(|_| "更新目录不存在")?;
+    if !dir.is_dir() {
+        return Err("更新目录无效");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        // A junction could redirect the entire trusted update directory.
+        if dir.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("更新目录不能是重解析点");
+        }
+    }
+    let root = allowed_dir.canonicalize().map_err(|_| "无法解析更新目录")?;
+    if !valid_name(candidate)
+        || candidate.components().any(|c| c == Component::ParentDir)
+        || !candidate.symlink_metadata().is_ok_and(|m| m.is_file())
+    {
+        return Err("安装包路径或文件名无效");
+    }
+    let file = candidate.canonicalize().map_err(|_| "无法解析安装包路径")?;
+    if file == root || !file.starts_with(&root) || !file.is_file() || !valid_name(&file) {
+        return Err("安装包必须位于更新目录内");
+    }
+    Ok(file)
+}
 
 pub fn discover(base: &Path) -> Option<PathBuf> {
     base.ancestors()
@@ -58,6 +101,63 @@ pub fn merge(mut current: Value, patch: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn with_update_dir(test: impl FnOnce(&Path)) {
+        let root = std::env::temp_dir().join(format!(
+            "wd-update-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let dir = root.join("updates");
+        std::fs::create_dir(&dir).unwrap();
+        test(&dir);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn installer_accepts_setup_and_returns_canonical_path() {
+        with_update_dir(|dir| {
+            let file = dir.join("weidingyi-desktop-setup-0.4.0.ExE");
+            std::fs::write(&file, b"").unwrap();
+            assert_eq!(
+                validate_installer_path(&file, dir),
+                Ok(file.canonicalize().unwrap())
+            );
+        });
+    }
+
+    #[test]
+    fn installer_rejects_wrong_names_and_non_files() {
+        with_update_dir(|dir| {
+            for name in ["weidingyi-desktop-setup.exe.cmd", "other.exe"] {
+                let file = dir.join(name);
+                std::fs::write(&file, b"").unwrap();
+                assert!(validate_installer_path(&file, dir).is_err());
+            }
+            let file = dir.join("weidingyi-desktop-setup.exe");
+            assert!(validate_installer_path(&file, dir).is_err());
+            std::fs::create_dir(&file).unwrap();
+            assert!(validate_installer_path(&file, dir).is_err());
+        });
+    }
+
+    #[test]
+    fn installer_rejects_sibling_and_traversal() {
+        with_update_dir(|dir| {
+            let sibling = dir.with_file_name("updates-other");
+            std::fs::create_dir(&sibling).unwrap();
+            let name = "weidingyi-desktop-setup.exe";
+            let file = sibling.join(name);
+            std::fs::write(&file, b"").unwrap();
+            assert!(validate_installer_path(&file, dir).is_err());
+            assert!(
+                validate_installer_path(&dir.join("../updates-other").join(name), dir).is_err()
+            );
+            assert!(validate_installer_path(&file, &dir.join("missing")).is_err());
+        });
+    }
+
     #[test]
     fn magnet() {
         assert!(magnetic(-259., 95.));

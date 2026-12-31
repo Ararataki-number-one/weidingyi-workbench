@@ -8,6 +8,8 @@ mod hub;
 #[cfg(windows)]
 mod island;
 #[cfg(windows)]
+mod updater;
+#[cfg(windows)]
 mod win32_desktop;
 #[cfg(windows)]
 use {
@@ -210,6 +212,7 @@ fn setup(app: &mut tauri::App) -> Result<()> {
             &item("weather", "显示 / 隐藏 天气")?,
             &item("new", "新建桌面文件夹盒子…")?,
             &auto,
+            &item("update", "检查更新…")?,
             &item("quit", "退出 未定义")?,
         ],
     )?;
@@ -252,6 +255,14 @@ fn setup(app: &mut tauri::App) -> Result<()> {
             }
             "auto" => {
                 let _ = set_autostart(app.clone(), !app.autolaunch().is_enabled().unwrap_or(false));
+            }
+            "update" => {
+                show(app);
+                let _ = app.emit_to(
+                    "main",
+                    "native-route",
+                    json!({"route":"#settings","action":"check-update"}),
+                );
             }
             "quit" => app.exit(0),
             _ => {}
@@ -317,6 +328,7 @@ fn main() {
             deskbox::shell_icons,
             desktop_status,
             set_autostart,
+            updater::install_windows_update,
             toggle_island,
             toggle_deskboxes,
             merge_layout,

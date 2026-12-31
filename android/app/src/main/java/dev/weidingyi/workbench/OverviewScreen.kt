@@ -63,6 +63,23 @@ fun OverviewScreen() {
             }
         }
         LargeTitle("机房")
+        h.updates.info?.takeIf { it.hasUpdate }?.let { update ->
+            Bento(click = {
+                n.focusUpgrade = true
+                n.tab = 4
+            }) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Dot(p.accent)
+                    Text(
+                        "发现新版本 v${update.latestVersion} · 点击进入应用内一键升级 ›",
+                        color = p.accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                    )
+                }
+            }
+        }
         val state = remote("overview", revision, interval = 10000)
         val stats = if (metrics.containsKey("cpu")) metrics else state
         val usage = remote("ai/usage/7d", interval = 60000, optional = true)

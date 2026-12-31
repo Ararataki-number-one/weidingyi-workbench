@@ -23,7 +23,9 @@ Gradle Wrapper 已包含在工程中。APK 在 app/build/outputs/apk 的 debug �
 |ANDROID_KEY_ALIAS|签名别名|
 |ANDROID_KEY_PASSWORD|私钥密码|
 
-本机使用环境变量 SIGNING_FILE、STORE_PASSWORD、KEY_ALIAS、KEY_PASSWORD。缺少 SIGNING_FILE 时，Release 使用构建机自动生成的调试密钥，仍为非调试构建。临时密钥不保证跨构建一致，不能用于持续覆盖升级。请妥善保管固定签名库。versionCode 使用工作流运行序号，versionName 取 v 标签去除首字母后的值，其他构建默认 0.3.0。
+本机使用环境变量 SIGNING_FILE、STORE_PASSWORD、KEY_ALIAS、KEY_PASSWORD。缺少 SIGNING_FILE 时，Release 使用构建机自动生成的调试密钥，仍为非调试构建。临时密钥不保证跨构建一致，不能用于持续覆盖升级。请妥善保管固定签名库。versionCode 使用工作流运行序号，versionName 取 v 标签去除首字母后的值，其他构建默认 0.4.0。
+
+进入已配对会话后自动检查一次更新，也可在「机房 → 设置 → 应用内升级」主动检查。优先通过电脑 Hub 检查和下载安装包，失败时尝试直连 GitHub。仅在发布信息含有有效 SHA-256 且文件校验通过后才可安装。首次安装需按系统提示允许「未定义」安装应用，返回后点击「立即安装」。
 
 ## 连接与安全
 

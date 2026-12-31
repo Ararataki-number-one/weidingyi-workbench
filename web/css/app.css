@@ -1343,6 +1343,47 @@ body[data-mode='desktop'].drawer #shade {
   gap: 10px;
 }
 
+.update-pill {
+  padding: 0 11px;
+  height: 30px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #1680ff 12%, var(--card));
+  color: color-mix(in srgb, #1483ff 74%, var(--ink));
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 155px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.update-pill:hover { color: white; background: #076bd6; }
+#app-update { scroll-margin-top: 110px; order: -1; }
+.update-versions { gap: 18px; font-variant-numeric: tabular-nums; }
+#latest-version { color: var(--accent); }
+#release-notes {
+  color: var(--sub);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+#update-progress { height: 6px; }
+#update-progress i { background: var(--accent); transition: width .25s ease-out; }
+#download-apk { text-decoration: none; }
+@media (max-width: 1060px) {
+  .nav-right:has(.update-pill:not([hidden])) { gap: 4px; }
+  .update-pill:not([hidden]) + .pill-search span { display: none; }
+  .nav-in:has(.update-pill:not([hidden])) .brand-sub { display: none; }
+}
+@media (max-width: 420px) {
+  .nav-in:has(.update-pill:not([hidden])) { gap: 6px; padding-inline: 8px; }
+  .update-pill { max-width: 28vw; padding-inline: 6px; font-size: 11px; }
+  .update-pill:not([hidden]) + .pill-search { padding-inline: 4px; }
+  #app-update .tools { gap: 10px; }
+}
+
 .pill-search {
   height: 30px;
   padding: 0 12px;

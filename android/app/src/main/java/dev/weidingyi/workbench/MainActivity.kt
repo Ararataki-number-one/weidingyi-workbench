@@ -29,6 +29,7 @@ class Nav {
     var search by mutableStateOf(false)
     var full by mutableStateOf(false)
     var edit by mutableStateOf(false)
+    var focusUpgrade by mutableStateOf(false)
 
     fun open(item: Chat) {
         search = false
@@ -187,6 +188,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ColumnScope.Workbench(mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
     val n = nav
+    val h = hub
+    LaunchedEffect(h) { h.updates.check(force = false) }
     BackHandler(n.tab != 0 || n.search || n.chat != null) { n.back() }
     val dock = !n.full && !n.search && n.chat == null && n.tab in tabs.indices
     val layer = if (dock && Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null

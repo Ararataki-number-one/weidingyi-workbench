@@ -1,4 +1,4 @@
-const version = 'symhub-shell-b5';
+const version = 'symhub-shell-b6';
 const shell = [
   '/',
   '/index.html',

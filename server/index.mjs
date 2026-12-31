@@ -3,6 +3,7 @@ import { readFile, realpath, readdir, open, lstat } from 'node:fs/promises';
 import { hostname, homedir, networkInterfaces } from 'node:os';
 import { createMediaAdapter } from './adapters/media.mjs';
 import { createWeatherAdapter } from './adapters/weather.mjs';
+import { createUpdaterAdapter } from './adapters/updater.mjs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createConfig, defaultDataDir, root } from './config.mjs';
@@ -129,8 +130,8 @@ async function dailyCounters(path, provider, id, mtimeMs) {
         const usage = p.thread_token_usage || p.info?.total_token_usage;
         if (!usage) continue;
         const total = tokenNumber(usage.total_tokens) || tokenNumber(usage.input_tokens) + tokenNumber(usage.output_tokens);
-        count = total >= previous ? total - previous : total;
-        previous = total;
+        count = total > previous ? total - previous : 0;
+        if (total > previous) previous = total;
       } else {
         if (!['PLANNER_RESPONSE', 'USER_INPUT', 'ERROR_MESSAGE'].includes(row?.type)) continue;
         count = tokenNumber(row.input_tokens) + tokenNumber(row.output_tokens);
@@ -225,6 +226,7 @@ export function createServer(options = {}) {
   const codex = createCodexAdapter({ ...options, config, db, emit });
   const media = createMediaAdapter(options);
   const { weather } = createWeatherAdapter(options);
+  const updater = createUpdaterAdapter({ ...options, emit });
   const usage7d = createUsageReader(options);
   let cliCheck, cliCheckedAt = 0;
   function cliReady() {
@@ -412,6 +414,12 @@ export function createServer(options = {}) {
     const reply = value => json(res, value);
     if (method === 'GET') {
       switch (path) {
+        case '/api/updater/check':
+          return reply(await updater.checkUpdate({
+            force: query.get('force') === '1', clientVersion: query.get('clientVersion'),
+          }));
+        case '/api/updater/status': return reply(updater.getDownloadState());
+        case '/api/updater/download': return updater.proxyAssetDownload(req, res, query.get('asset'));
         case '/api/health':
           return reply({ version: pkg.version, name: '未定义', uptime: (Date.now() - started) / 1000,
             auth: { local: access.local, authenticated: access.allowed }, urls: urls(),
@@ -491,6 +499,11 @@ export function createServer(options = {}) {
       }
     }
 
+    if (method === 'POST' && path === '/api/updater/windows/download') {
+      if (!access.local) fail(403, 'Windows update is local only');
+      const { force } = await readBody(req);
+      return reply(await updater.downloadWindowsInstaller({ force: force === true }));
+    }
     const body = ['PUT', 'PATCH', 'POST'].includes(method) ? await readBody(req) : {};
     if (!access.local && (path === '/api/remote/exec' || (path === '/api/remote/action' && body.action === 'lock'))) {
       if (!access.explicit || body.confirm !== true) fail(403, 'Explicit pairing token and confirm: true required');

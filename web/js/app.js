@@ -17,6 +17,9 @@ import {
   toast,
   modal,
   refreshProductivity,
+  checkAppUpdate,
+  getUpdaterStatus,
+  listenUpdater,
 } from './api.js';
 import {
   views,
@@ -121,7 +124,8 @@ function chrome() {
     <div class="brand"><button class="brand-btn" data-view="overview">未定义</button>
     <span class="brand-sub" id="topPulse">正在同步系统状态…</span></div>
     <nav class="tabs" id="mainNav" aria-label="主视图">${nav}<span class="tab-ind" aria-hidden="true"></span></nav>
-    <div class="nav-right"><button class="pill-search" data-act="search" aria-label="全局搜索" title="搜索 · / 或 Ctrl+K">${icon('search')}<span>搜索 · /</span></button>
+    <div class="nav-right"><button class="update-pill" data-act="open-update" hidden></button>
+    <button class="pill-search" data-act="search" aria-label="全局搜索" title="搜索 · / 或 Ctrl+K">${icon('search')}<span>搜索 · /</span></button>
     ${btn('cycle-theme', 'theme', '切换主题 · Alt+Shift+T')}
     ${isDesktopApp ? '' : btn('toggle-island', 'island', '灵动岛', 'aria-pressed="false"')}
     ${btn('inspector', 'right', '切换检查器')}</div></div></header>
@@ -193,8 +197,17 @@ async function navigate(options) {
   placeIndicator();
   window.scrollTo(0, 0);
   render($('#view'), options);
+  if (view === 'settings' && target === 'app-update')
+    requestAnimationFrame(() => $('#app-update')?.scrollIntoView({ block: 'start' }));
   quick();
 }
+on('updater_checked', ({ hasUpdate, latestVersion }) => {
+  const pill = $('.update-pill');
+  if (!pill) return;
+  pill.hidden = !hasUpdate;
+  pill.textContent = '新版本 v' + latestVersion;
+  placeIndicator();
+});
 on('navigate', navigate);
 window.onpopstate = () => {
   if (initialized && mode === 'workbench') navigate(route());
@@ -211,6 +224,7 @@ document.addEventListener('click', (e) => {
   }
   if (act === 'new-chat') navigate({ view: 'ai' });
   if (act === 'search') search();
+  if (act === 'open-update') navigate({ view: 'settings', target: 'app-update' });
   if (act === 'copy-pair') copyPair().catch(report);
   if (act === 'inspector') body.classList.toggle('drawer');
   if (act === 'cycle-theme') cycleTheme();
@@ -391,6 +405,7 @@ function connected(value) {
 function listen() {
   stream?.close();
   stream = new EventSource('/api/events');
+  listenUpdater(stream);
   const events = {
     metrics,
     island_update: (data) => {
@@ -434,6 +449,7 @@ function listen() {
   stream.onopen = () => {
     connected(true);
     if (reconnect) {
+      if (isDesktopApp) getUpdaterStatus().then(data => emit('updater_progress', data)).catch(report);
       refreshWidgets();
       emit('sessions');
       api('state/desktop')
@@ -543,6 +559,7 @@ async function start() {
     }
     initialized = true;
     listen();
+    if (mode !== 'island') setTimeout(() => checkAppUpdate(false).catch(() => {}), 4000);
     for (const result of results) if (result.status === 'rejected') report(result.reason);
     setInterval(() => {
       if (!document.hidden && !$('#login').open) {

@@ -31,6 +31,20 @@ export const themes = {
   warmStudio: '暖砂创作者',
 };
 export const usage7d = () => api('ai/usage/7d');
+export async function checkAppUpdate(force = false) {
+  const update = await api('updater/check' + (force ? '?force=1' : ''));
+  state.appUpdate = update;
+  state.updateDownload = update.download;
+  emit('updater_checked', update);
+  return update;
+}
+export const getUpdaterStatus = () => api('updater/status');
+export const downloadWindowsUpdate = () => post('updater/windows/download');
+export function listenUpdater(stream) {
+  stream.addEventListener('updater_progress', (event) => {
+    emit('updater_progress', JSON.parse(event.data));
+  });
+}
 const paths = {
   theme: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20M12 2v20M12 5a7 7 0 0 1 0 14z',
   island: 'M7 6h10a6 6 0 1 1 0 12H7A6 6 0 1 1 7 6zM16 12h1',

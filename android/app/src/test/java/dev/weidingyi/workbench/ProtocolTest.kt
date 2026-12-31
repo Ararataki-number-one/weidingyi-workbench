@@ -1,8 +1,11 @@
 package dev.weidingyi.workbench
 
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -234,5 +237,175 @@ class ProtocolTest {
         assertEquals("active", rows.single { it.s("title") == "C" }.s("jobId"))
         assertEquals("done", rows.single { it.s("title") == "A" }.s("jobId"))
         assertEquals("", rows.single { it.s("jobId") == "new" }.chat().id)
+    }
+
+    private val abcHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    private val apkUrl = "https://github.com/Ararataki-number-one/weidingyi-workbench/releases/download/v0.4.0/weidingyi-android-release.apk"
+    private val hubJson = """
+        {"latestVersion":"0.4.0","tag":"v0.4.0","hubVersion":"0.6.0","hasUpdate":false,
+         "notes":"修复连接","assets":{"androidRelease":{
+          "name":"weidingyi-android-release.apk","url":"$apkUrl","sha256":"$abcHash","size":3}}}
+    """.trimIndent()
+
+    @Test
+    fun semanticVersionsUseNumericComponents() {
+        assertTrue(compareSemver("0.4.0", "0.3.0") > 0)
+        assertTrue(compareSemver("v0.10.0", "v0.9.0") > 0)
+        assertTrue(compareSemver("v0.4.1", "1.0.0") < 0)
+        assertEquals(0, compareSemver("v0.4.0", "0.4.0"))
+        assertEquals(0, compareSemver("0.4+build.123", "0.4.0+456"))
+        assertTrue(compareSemver("1.99999999999999999999.0", "1.22.0") > 0)
+    }
+
+    @Test
+    fun prereleasePrecedence() {
+        val order = listOf("alpha", "alpha.1", "alpha.beta", "beta", "beta.2", "beta.11", "rc.1")
+            .map { "v0.4.0-$it" } + "0.4.0"
+        for ((a, b) in order.zipWithNext()) {
+            assertTrue(compareSemver(a, b) < 0)
+            assertTrue(compareSemver(b, a) > 0)
+        }
+        assertEquals(0, compareSemver("0.4.0-rc.1+abc", "v0.4.0-rc.1"))
+    }
+
+    @Test
+    fun hubReleaseUsesAndroidAssetAndLocalVersion() {
+        val info = parseReleaseUpdate(parse(hubJson), "0.3.0", true)
+        assertTrue(info.hasUpdate)
+        assertEquals("0.4.0", info.latestVersion)
+        assertEquals("v0.4.0", info.tag)
+        assertEquals("修复连接", info.notes)
+        assertEquals("/api/updater/download?asset=android-release", info.hubProxyPath)
+        assertEquals(apkUrl, info.apkUrl)
+        assertEquals(abcHash, info.expectedSha256)
+        assertEquals(3L, info.apkSize)
+        assertFalse(parseReleaseUpdate(parse(hubJson), "0.4.1", true).hasUpdate)
+    }
+
+    @Test
+    fun githubSelectsReleaseDigestAndExcludesDebug() {
+        val page = "https://github.com/Ararataki-number-one/weidingyi-workbench/releases/tag/v0.4.0"
+        val json = parse("""
+            {"tag_name":"v0.4.0","html_url":"$page","body":"正式版","assets":[
+                {"name":"weidingyi-android-debug.apk","size":50},
+                {"name":"weidingyi-android-release.apk","browser_download_url":"$apkUrl",
+                 "digest":"sha256:${abcHash.uppercase()}","size":3}]}
+        """)
+        val info = parseReleaseUpdate(json, "0.4.0", false)
+        assertFalse(info.hasUpdate)
+        assertEquals("正式版", info.notes)
+        assertEquals(page, info.releaseUrl)
+        assertEquals(apkUrl, info.apkUrl)
+        assertEquals(abcHash, info.expectedSha256)
+        assertEquals(3L, info.apkSize)
+        assertEquals("", info.hubProxyPath)
+        val debug = parse("""{"tag_name":"v1.0.0","assets":[{"name":"weidingyi-android-debug.apk"}]}""")
+        assertEquals("", parseReleaseUpdate(debug, "0.4.0", false).apkUrl)
+    }
+
+    @Test
+    fun streamingSha256VectorsAndMismatch() {
+        assertEquals(abcHash, sha256Hex("abc".byteInputStream()))
+        assertNotEquals(abcHash, sha256Hex("abd".byteInputStream()))
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            sha256Hex("".byteInputStream()))
+        assertEquals("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+            sha256Hex("a".repeat(1_000_000).byteInputStream()))
+    }
+
+    private fun withUpdater(block: suspend (MockWebServer, ConnectionManager, java.io.File) -> Unit) {
+        val cache = java.nio.file.Files.createTempDirectory("update-test").toFile()
+        try {
+            MockWebServer().use { server ->
+                val h = ConnectionManager(Pairing(server.url("/").toString().dropLast(1), "", "fixture"))
+                try {
+                    runBlocking { withTimeout(8000) { block(server, h, cache) } }
+                } finally {
+                    h.close()
+                }
+            }
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun authenticatedUpdateCheckDownloadAndCacheReuse() = withUpdater { server, h, cache ->
+        server.enqueue(MockResponse().setBody(hubJson))
+        server.enqueue(MockResponse().setBody("abc"))
+        val info = checkForUpdate(h, "0.3.0", force = true).copy(apkUrl = "")
+        val check = server.takeRequest()
+        assertEquals("/api/updater/check?clientVersion=0.3.0&force=1", check.path)
+        assertEquals("Bearer fixture", check.getHeader("Authorization"))
+        val events = mutableListOf<DownloadProgress>()
+        val apk = downloadToCache(cache, h, info) { events.add(it) }
+        val request = server.takeRequest()
+        assertEquals(info.hubProxyPath, request.path)
+        assertEquals("Bearer fixture", request.getHeader("Authorization"))
+        assertEquals("abc", apk.readText())
+        assertEquals("weidingyi-v0.4.0.apk", apk.name)
+        assertEquals(100, events.last().percent)
+        assertTrue(events.last().verifying)
+        assertEquals(apk, downloadToCache(cache, h, info) {})
+        assertEquals(2, server.requestCount)
+        assertEquals(listOf(apk), apk.parentFile!!.listFiles()!!.toList())
+    }
+
+    @Test
+    fun oldHubFallsBackToGithubWithoutBearer() = withUpdater { server, h, cache ->
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setBody("""
+            {"tag_name":"v0.4.0","assets":[{"name":"weidingyi-android-release.apk",
+             "size":3,"digest":"sha256:$abcHash","browser_download_url":"$apkUrl"}]}
+        """))
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setBody("abc"))
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val local = server.url(request.url.encodedPath)
+            chain.proceed(request.newBuilder().url(local).build())
+        }.build()
+        val info = queryRelease(h, "0.3.0", false, client)
+        val apk = downloadToCache(cache, h, info, client) {}
+        assertEquals("abc", apk.readText())
+        assertEquals("/api/updater/check?clientVersion=0.3.0", server.takeRequest().path)
+        val githubCheck = server.takeRequest()
+        assertEquals("/repos/Ararataki-number-one/weidingyi-workbench/releases/latest", githubCheck.path)
+        assertNull(githubCheck.getHeader("Authorization"))
+        val proxy = server.takeRequest()
+        assertEquals("/api/updater/download?asset=android-release", proxy.path)
+        assertEquals("Bearer fixture", proxy.getHeader("Authorization"))
+        val githubApk = server.takeRequest()
+        assertEquals(apkUrl.removePrefix("https://github.com"), githubApk.path)
+        assertNull(githubApk.getHeader("Authorization"))
+    }
+
+    @Test
+    fun badDigestRejectsCacheAndRemovesPartialFile() = withUpdater { server, h, cache ->
+        val info = parseReleaseUpdate(parse(hubJson), "0.3.0", true).copy(apkUrl = "")
+        val dir = cache.resolve("updates").apply { mkdirs() }
+        dir.resolve("weidingyi-v0.4.0.apk").writeText("bad")
+        server.enqueue(MockResponse().setBody("bad"))
+        val error = runCatching { downloadToCache(cache, h, info) {} }.exceptionOrNull()
+        assertTrue(error is UpdateFailure && error.message.orEmpty().contains("SHA-256"))
+        assertTrue(dir.listFiles()!!.isEmpty())
+        val missing = info.copy(expectedSha256 = "")
+        assertTrue(runCatching { downloadToCache(cache, h, missing) {} }.exceptionOrNull() is UpdateFailure)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun cancellingDownloadDiscardsPartWithoutRetry() = withUpdater { server, h, cache ->
+        val info = parseReleaseUpdate(parse(hubJson), "0.3.0", true)
+        server.enqueue(MockResponse().setBody("abc"))
+        kotlinx.coroutines.coroutineScope {
+            val job = launch {
+                downloadToCache(cache, h, info) { if (it.downloaded > 0) cancel() }
+            }
+            job.join()
+            assertTrue(job.isCancelled)
+        }
+        assertTrue(cache.resolve("updates").listFiles()!!.isEmpty())
+        assertEquals(1, server.requestCount)
     }
 }

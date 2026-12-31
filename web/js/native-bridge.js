@@ -60,10 +60,15 @@ export function forward(name, data) {
   } else if (['metrics', 'island_update', 'clipboard_update'].includes(name))
     channel.postMessage({ name, data });
 }
+export function installWindowsUpdate(installerPath) {
+  return invoke('install_windows_update', { installerPath });
+}
 export function connect(navigate) {
-  listen('native-route', async ({ route, cwd }) => {
-    const view = route.slice(1) || 'overview';
+  listen('native-route', async ({ route, cwd, action }) => {
+    const checkUpdate = action === 'check-update';
+    const view = checkUpdate ? 'settings' : route.slice(1) || 'overview';
     await navigate({ view, cwd });
+    if (checkUpdate) $('#btn-check-update')?.click();
     if (view === 'desktop') $('#view [data-act="add"]')?.click();
   }).catch(fail);
   listen('native-result', (target) => navigate(

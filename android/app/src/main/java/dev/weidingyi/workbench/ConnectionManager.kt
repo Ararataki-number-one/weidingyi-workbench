@@ -22,6 +22,7 @@ class ConnectionManager(
 ) {
     val active = MutableStateFlow(initial.takeIf { it in config.hosts } ?: config.hosts.first())
     val online = MutableStateFlow(false)
+    internal val updates by lazy { UpdateSession(this) }
 
     private class Attempt {
         @Volatile var sent = false
@@ -153,6 +154,10 @@ class ConnectionManager(
     }.conflate()
 
     private val streams = client.newBuilder().readTimeout(90, TimeUnit.SECONDS).build()
+
+    // The caller owns the call and closes its response. Hub redirects stay disabled.
+    fun openStream(path: String): Call =
+        streams.newCall(request(active.value, path.removePrefix("/api/")).build())
 
     private fun listen(host: String) =
         callbackFlow<Event> {

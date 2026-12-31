@@ -30,6 +30,9 @@ import {
   remoteCommand,
   themes,
   usage7d,
+  on,
+  checkAppUpdate,
+  downloadWindowsUpdate,
   cancelJob,
   patchAntigravityMeta,
   remoteStreamUrl,
@@ -1082,13 +1085,90 @@ ${rows([
     })
     .catch((err) => (el.textContent = err.message));
 }
+let checkingUpdate = false, installingUpdate = false, updateError = '';
+function paintUpdate() {
+  const card = $('#app-update');
+  if (!card) return;
+  const info = s.appUpdate, download = s.updateDownload;
+  const desktop = Boolean(window.__TAURI_INTERNALS__ && s.health.auth?.local);
+  const busy = ['downloading', 'verifying'].includes(download?.status);
+  const check = $('#btn-check-update', card), install = $('#install-update', card);
+  check.disabled = checkingUpdate || installingUpdate;
+  check.textContent = checkingUpdate ? '检查中…' : '检查更新';
+  $('#latest-version', card).textContent = info
+    ? '最新版本 v' + info.latestVersion + (info.hasUpdate ? ' · 可更新' : '')
+    : '最新版本待检查';
+  $('#release-notes', card).textContent = info?.notes?.trim().slice(0, 420) ||
+    (info ? '此版本暂无发布说明。' : '检查更新后可查看发布说明。');
+  install.hidden = !desktop || !info?.hasUpdate || !info.assets.windowsSetup;
+  install.disabled = checkingUpdate || installingUpdate || busy || !info?.assets.windowsSetup?.sha256;
+  $('#download-apk', card).hidden = Boolean(info && !info.assets.androidRelease);
+  const meter = $('#update-progress', card);
+  meter.hidden = !desktop || !busy;
+  const percent = download?.percent || 0;
+  meter.setAttribute('aria-valuenow', percent);
+  $('i', meter).style.width = percent + '%';
+  const message = $('#update-message', card);
+  const failure = updateError || (desktop && download?.status === 'error' && download.error);
+  message.classList.toggle('bad', Boolean(failure));
+  message.textContent = failure || (desktop && busy
+    ? download.status === 'verifying' ? '下载完成 · 正在校验 SHA-256' : '下载中 ' + percent + '% · 下载后校验 SHA-256'
+    : installingUpdate ? '正在准备更新…'
+    : !install.hidden && !info.assets.windowsSetup.sha256 ? '缺少 SHA-256 摘要，无法自动安装。'
+    : info && !info.hasUpdate ? '当前版本无需更新' : '');
+  message.hidden = !message.textContent;
+}
+on('updater_checked', paintUpdate);
+on('updater_progress', (data) => {
+  s.updateDownload = data;
+  paintUpdate();
+});
+
+async function runUpdate(install) {
+  if (checkingUpdate || installingUpdate) return;
+  checkingUpdate = !install;
+  installingUpdate = install;
+  updateError = '';
+  paintUpdate();
+  try {
+    if (!install) {
+      await checkAppUpdate(true);
+      return;
+    }
+    const state = await downloadWindowsUpdate();
+    s.updateDownload = state;
+    if (state.status !== 'ready' || !state.sha256Verified || !state.filePath)
+      throw new Error(state.error || '安装包尚未通过 SHA-256 校验');
+    if (state.version !== s.appUpdate.latestVersion || state.sha256 !== s.appUpdate.assets.windowsSetup.sha256)
+      throw new Error('发布文件已变化，请重新检查更新。');
+    toast('SHA-256 校验通过，正在安装并重启…');
+    await (await import('./native-bridge.js')).installWindowsUpdate(state.filePath);
+  } catch (err) {
+    updateError = err.message || String(err);
+  } finally {
+    checkingUpdate = installingUpdate = false;
+    paintUpdate();
+  }
+}
+
 function settings(main) {
   const isDesktopApp = Boolean(window.__TAURI_INTERNALS__);
   if (isDesktopApp) import('./native-bridge.js').then(m => m.controls(main));
   const local = s.health.auth?.local,
     config = s.config,
     ag = config.antigravity || {};
-  main.innerHTML = `<section class="bento stack"><h2>界面外观</h2><div class="appearances">${Object.entries(
+  main.innerHTML = `<section class="bento stack" id="app-update" aria-labelledby="update-title">
+<div class="row wrap"><h2 id="update-title">应用更新与版本管理</h2>
+<button type="button" class="action" id="btn-check-update">检查更新</button></div>
+<div class="tools wrap update-versions"><strong>当前版本 v${esc(s.health.version)}</strong><span id="latest-version"></span></div>
+<p id="release-notes"></p>
+<div class="tools wrap">
+<button type="button" class="primary" id="install-update" hidden>${icon('refresh', 16)}下载并自动更新重启</button>
+<a class="action" id="download-apk" href="/api/updater/download?asset=android-release" download>${icon('phone', 16)}下载最新 Android APK</a>
+</div>
+<div id="update-progress" class="bar" role="progressbar" aria-label="更新下载进度" hidden><i></i></div>
+<small id="update-message" role="status" hidden></small></section>
+<section class="bento stack"><h2>界面外观</h2><div class="appearances">${Object.entries(
     themes,
   )
     .map(
@@ -1116,6 +1196,9 @@ ${local ? '<button class="primary">保存本机配置</button>' : ''}</form>
 <section class="bento stack"><div class="row"><h2>手机配对</h2>${local ? btn('regenerate', 'refresh', '重新生成 Token', '', '重新生成 Token') : ''}</div>
 ${pairing()}${local ? `<div class="tools wrap">${s.pairing?.token ? btn('token', 'copy', '复制配对码', '', '复制配对码') : ''}${(s.health.urls || []).map((url) => btn('address', 'copy', '复制此地址的配对链接', `data-url="${esc(url)}"`, url)).join('')}</div>` : ''}</section>
 <section class="bento stack"><h2>原生组件安装位置</h2><p>NodeLane Island Lua 插件</p><code>integrations/nodelane-island/</code><p>DeskBox 自定义小组件</p><code>integrations/deskbox/</code><small>打包说明见对应目录 README.md，无需修改上游源码。</small></section>`;
+  $('#btn-check-update').onclick = () => runUpdate(false);
+  $('#install-update').onclick = () => runUpdate(true);
+  paintUpdate();
   radar($('#radar'));
   $('#config').onsubmit = async (e) => {
     e.preventDefault();

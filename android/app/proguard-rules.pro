@@ -1,0 +1,3 @@
+-keep @kotlinx.serialization.Serializable class ** { *; }
+-keep class **$$serializer { *; }
+-keepattributes *Annotation*,InnerClasses,EnclosingMethod

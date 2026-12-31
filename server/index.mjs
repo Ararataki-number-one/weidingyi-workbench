@@ -1,0 +1,509 @@
+import { createServer as httpServer } from 'node:http';
+import { readFile, realpath } from 'node:fs/promises';
+import { hostname, networkInterfaces } from 'node:os';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createConfig, defaultDataDir, root } from './config.mjs';
+import { createAuth } from './auth.mjs';
+import { createDb } from './db.mjs';
+import { createCodexAdapter } from './adapters/codex.mjs';
+import { createAntigravityAdapter } from './adapters/antigravity.mjs';
+import { createSystemAdapter } from './adapters/system.mjs';
+import { createRemoteAdapter } from './adapters/remote.mjs';
+import { createDeskboxAdapter } from './adapters/deskbox.mjs';
+import { createUpstreamAdapter } from './adapters/upstream.mjs';
+import { createTunnelAdapter } from './adapters/tunnel.mjs';
+import { createMeshCentralAdapter } from './adapters/meshcentral.mjs';
+import pkg from '../package.json' with { type: 'json' };
+
+function fail(statusCode, message) {
+  throw Object.assign(new Error(message), { statusCode });
+}
+function json(res, data, status = 200) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
+  res.end(body);
+}
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    if ((size += chunk.length) > 2 * 1024 * 1024) fail(413, 'Body exceeds 2 MiB');
+    chunks.push(chunk);
+  }
+  if (!size) return {};
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { fail(400, 'Malformed JSON'); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Expected a JSON object');
+  return body;
+}
+function limitOf(query, fallback = 50) {
+  const value = Number(query.get('limit') ?? fallback);
+  if (!Number.isInteger(value) || value < 1 || value > 500) fail(400, 'Invalid limit');
+  return value;
+}
+function decode(value) {
+  try { return decodeURIComponent(value); } catch { fail(400, 'Invalid URL encoding'); }
+}
+
+const types = {
+  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json', '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2',
+};
+async function serveStatic(webRoot, path, req, res) {
+  if (!['GET', 'HEAD'].includes(req.method)) fail(405, 'Method not allowed');
+  const file = path === '/' ? 'index.html' : decode(path.slice(1));
+  if (file.split('/').some(part => !part || part.startsWith('.') || /[\\:\0]/.test(part))) fail(404, 'Not found');
+  const base = await realpath(webRoot);
+  const target = await realpath(join(base, file));
+  const rel = relative(base, target);
+  if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) fail(403, 'Forbidden');
+  const body = await readFile(target);
+  res.writeHead(200, { 'Content-Type': types[extname(target).toLowerCase()] || 'application/octet-stream',
+    'Content-Length': body.length });
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+
+function localNetwork() {
+  const addresses = Object.values(networkInterfaces()).flat().filter(Boolean);
+  const hosts = new Set(['127.0.0.1', 'localhost', '[::1]', hostname().toLowerCase()]);
+  const ips = new Set();
+  for (const { address, family, internal } of addresses) {
+    hosts.add(family === 'IPv6' ? '[' + address + ']' : address);
+    if (!internal && family === 'IPv4' && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(address)) {
+      ips.add(address);
+    }
+  }
+  return { hosts, ips: [...ips].sort((a, b) => Number(a.startsWith('100.')) - Number(b.startsWith('100.'))) };
+}
+
+// Check the destination as well as the peer. A browser on this PC also
+// reaches the Hub over loopback when a different website initiates a request.
+function checkOrigin(req, hosts, extraHost = null) {
+  const host = req.headers.host?.toLowerCase();
+  if (!host || /[\\/@\s?#]/.test(host)) fail(400, 'Invalid Host');
+  let destination;
+  try { destination = new URL('http://' + host); } catch { fail(400, 'Invalid Host'); }
+  if (!hosts.has(destination.hostname) && (!extraHost || destination.hostname !== extraHost)) fail(403, 'Unknown Hub host');
+  const origin = req.headers.origin;
+  if (origin) {
+    let originUrl;
+    try { originUrl = new URL(origin); } catch { fail(403, 'Invalid Origin'); }
+    if (originUrl.host.toLowerCase() !== host) fail(403, 'Cross-origin requests are disabled');
+  }
+  if (['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']) &&
+      !(req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate')) fail(403, 'Cross-site request');
+}
+
+export function createServer(options = {}) {
+  const { dataDir = defaultDataDir, webRoot = join(root, 'web'), background = true } = options;
+  const { config, publicConfig, saveConfig } = createConfig(options);
+  const auth = createAuth({ dataDir });
+  const db = createDb({ dataDir });
+  const clients = new Set();
+  const started = Date.now();
+  let network = localNetwork(), closed = false;
+  const server = httpServer((req, res) => {
+    route(req, res).catch(error => {
+      if (res.headersSent) { res.destroy(); return; }
+      const status = error.statusCode || ({ ENOENT: 404, ENOTDIR: 404, EISDIR: 404, EPERM: 403, EACCES: 403,
+        EEXIST: 409, EINVAL: 400, ENAMETOOLONG: 400 })[error.code] || 500;
+      const message = error.statusCode ? error.message : status === 404 ? 'Not found' :
+        status === 403 ? 'Access denied' : status === 500 ? 'Internal error' : 'Invalid request';
+      json(res, { error: message }, status);
+    });
+  });
+  const getPort = () => server.address()?.port ?? config.port;
+  const tunnel = createTunnelAdapter({ getPort, emit, dataDir });
+  const meshcentral = createMeshCentralAdapter({ emit });
+  const urls = () => {
+    const base = [...network.ips, '127.0.0.1'].map(ip => 'http://' + ip + ':' + getPort());
+    const pub = tunnel.getPublicUrl();
+    return pub ? [pub, ...base] : base;
+  };
+  const system = createSystemAdapter({ config, getPort, background });
+  const deskbox = createDeskboxAdapter({ config, saveConfig });
+  const remote = createRemoteAdapter({ config, deskbox, db, getPort });
+  const codex = createCodexAdapter({ ...options, config, db, emit });
+  const antigravity = createAntigravityAdapter({ ...options, config, db, emit });
+  const adapters = { db_fts5: db, codex_adapter: codex, antigravity_adapter: antigravity,
+    system_adapter: system, deskbox_adapter: deskbox, remote_adapter: remote, auth_qr: auth };
+  const upstream = createUpstreamAdapter({ config, dataDir, remote, adapters, fetchImpl: options.fetchImpl });
+  const providers = new Map([['codex', codex], ['antigravity', antigravity]]);
+
+  function broadcast(message) {
+    for (const res of clients) {
+      if (res.destroyed || res.writableLength > 4 * 1024 * 1024) {
+        clients.delete(res);
+        res.destroy();
+      } else res.write(message);
+    }
+  }
+  function emit(type, payload) {
+    if (clients.size) broadcast('event: ' + type + '\ndata: ' + JSON.stringify(payload) + '\n\n');
+  }
+  function update(key, value) {
+    emit('state_update', { key, value });
+    return value;
+  }
+  function clipboard(value) {
+    emit('clipboard_update', value);
+    return value;
+  }
+  function disconnect() {
+    for (const res of clients) res.end();
+    clients.clear();
+  }
+
+  let summaries = [], refreshing, lastRefresh = 0;
+  const byTime = (a, b) => b.updatedAt.localeCompare(a.updatedAt);
+  function refreshSessions(maxAge = 0) {
+    if (Date.now() - lastRefresh < maxAge) return Promise.resolve(summaries);
+    refreshing ??= Promise.all([...providers.values()].map(adapter => adapter.listSessions()))
+      .then(groups => {
+        summaries = groups.flat().sort(byTime);
+        lastRefresh = Date.now();
+        if (clients.size && !closed) emit('island_update', island());
+        return summaries;
+      }).finally(() => { refreshing = null; });
+    return refreshing;
+  }
+  function island(counts = db.counts()) {
+    const { cpu, memory, network } = system.getMetrics();
+    const active = summaries.filter(item => item.status === 'running');
+    const codex = active.filter(item => item.provider === 'codex').length;
+    return {
+      ai: { active: active.length, codex, antigravity: active.length - codex,
+        runningJobs: counts.runningJobs, preview: summaries[0]?.preview ?? '' },
+      cpu: { percent: cpu.percent }, memory: { percent: memory.percent }, network,
+      clipboard: { count: counts.clipboard, preview: counts.preview ?? '' },
+    };
+  }
+  function overview() {
+    const counts = db.counts();
+    return { ...island(counts), deskboxCount: deskbox.listBoxes().length, todos: counts.todos, notes: counts.notes,
+      upstreamUpdates: upstream.updateCount(), antigravity: antigravity.connectionStatus(),
+      tunnel: tunnel.status(), meshcentral: meshcentral.status() };
+  }
+
+  // Track roots and subdirectories visited by DeskBox. Refresh from disk
+  // when searching, without walking entire workspaces on every keystroke.
+  const folders = new Map();
+  function syncFiles() {
+    const docs = [];
+    for (const { box, files } of folders.values()) {
+      for (const file of files) docs.push({ id: box.id + '/' + file.relPath, title: file.name,
+        body: box.name + '/' + file.relPath, updatedAt: file.mtime });
+    }
+    db.reindex('file', 'deskbox', docs);
+  }
+  async function loadFiles(id, subpath = '') {
+    const box = deskbox.listBoxes().find(b => b.id === id);
+    const files = await deskbox.listFiles(id, subpath);
+    if (box && deskbox.listBoxes().some(b => b.id === box.id && b.path === box.path)) {
+      const key = id + '/' + subpath.split(/[\\/]/).filter(Boolean).join('/');
+      folders.set(key, { box, subpath, files });
+    }
+    return files;
+  }
+  async function refreshFiles() {
+    const targets = new Map(folders);
+    for (const box of deskbox.listBoxes()) targets.set(box.id + '/', { box, subpath: '' });
+    await Promise.all([...targets].map(async ([key, { box, subpath }]) => {
+      try { await loadFiles(box.id, subpath); }
+      catch { folders.delete(key); }
+    }));
+    syncFiles();
+  }
+  function changedBoxes(result) {
+    for (const [key, { box }] of folders) {
+      if (!deskbox.listBoxes().some(b => b.id === box.id && b.path === box.path)) folders.delete(key);
+    }
+    syncFiles();
+    update('boxes', deskbox.listBoxes());
+    return result;
+  }
+
+  async function route(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    checkOrigin(req, network.hosts, tunnel.getHostname());
+    if (!/^\/(?!\/)/.test(req.url) || req.url.includes('\\')) fail(400, 'Invalid path');
+    const url = new URL(req.url, 'http://localhost');
+    const { pathname: path, searchParams: query } = url;
+    const { method } = req;
+    const access = auth.authenticate(req, url);
+    if (method === 'POST' && path === '/api/auth/login') {
+      const { token } = await readBody(req);
+      if (!auth.verify(token) && !access.explicit) fail(401, 'Invalid pairing token');
+      res.setHeader('Set-Cookie', auth.cookie());
+      return json(res, { ok: true });
+    }
+    if (auth.verify(query.get('token'))) {
+      res.setHeader('Set-Cookie', auth.cookie());
+      if (method === 'GET' && path === '/') {
+        query.delete('token');
+        res.writeHead(303, { Location: '/' + url.search }).end();
+        return;
+      }
+    }
+    if (!path.startsWith('/api/') && !path.startsWith('/proxy/')) {
+      return serveStatic(webRoot, path, req, res);
+    }
+    if (!access.allowed) fail(401, 'Pairing token required');
+    if (req.url.startsWith('/proxy/')) {
+      const proxy = /^\/proxy\/([a-zA-Z]+)(\/[^?]*)?(\?.*)?$/.exec(req.url);
+      if (!proxy) fail(400, 'Invalid service');
+      return remote.proxy(req, res, proxy[1], (proxy[2] || '/') + (proxy[3] || ''));
+    }
+    const reply = value => json(res, value);
+    if (method === 'GET') {
+      switch (path) {
+        case '/api/health':
+          return reply({ version: pkg.version, name: '未定义', uptime: (Date.now() - started) / 1000,
+            auth: { local: access.local, authenticated: access.allowed }, urls: urls(),
+            tunnel: tunnel.status(), meshcentral: meshcentral.status() });
+        case '/api/tunnel/status': return reply(tunnel.status());
+        case '/api/sidecars/meshcentral/status': return reply(meshcentral.status());
+        case '/api/auth/pairing':
+          if (!access.local) fail(403, 'Pairing is local only');
+          return reply(auth.pairing(urls()));
+        case '/api/events':
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+          res.write('retry: 3000\n\nevent: metrics\ndata: ' + JSON.stringify(system.getMetrics()) +
+            '\n\nevent: island_update\ndata: ' + JSON.stringify(island()) + '\n\n');
+          clients.add(res);
+          res.once('close', () => clients.delete(res));
+          return;
+        case '/api/overview':
+          await refreshSessions(10000);
+          return reply(overview());
+        case '/api/ai/sessions': {
+          const provider = query.get('provider') || 'all';
+          const q = query.get('q') || '', limit = limitOf(query);
+          const adapter = providers.get(provider);
+          if (!adapter && provider !== 'all') fail(400, 'Unknown provider');
+          let sessions;
+          if (adapter) sessions = await adapter.listSessions({ limit, q });
+          else if (!q && limit <= 80) sessions = await refreshSessions();
+          else sessions = (await Promise.all([...providers.values()].map(a => a.listSessions({ limit, q }))))
+            .flat().sort(byTime);
+          return reply({ sessions: sessions.slice(0, limit), antigravity: antigravity.connectionStatus() });
+        }
+        case '/api/ai/jobs': return reply({ jobs: db.listJobs(limitOf(query)) });
+        case '/api/system/metrics': return reply(system.getMetrics());
+        case '/api/remote/sidecars': return reply({ sidecars: await remote.getSidecarStatus() });
+        case '/api/remote/screenshot': {
+          const image = await remote.captureScreenshot();
+          res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': image.length });
+          return res.end(image);
+        }
+        case '/api/deskbox/boxes': return reply({ boxes: deskbox.listBoxes() });
+        case '/api/productivity/state': return reply(db.productivity());
+        case '/api/productivity/clipboard': {
+          if (query.get('pull') === '1') {
+            const text = await deskbox.readWindowsClipboard();
+            clipboard(db.saveClipboard({ text, source: 'windows' }));
+          }
+          return reply({ items: db.listClipboard(limitOf(query)) });
+        }
+        case '/api/search': {
+          const q = query.get('q') || '', limit = limitOf(query);
+          if (q.trim()) await Promise.all([refreshSessions(5000), refreshFiles()]);
+          return reply({ results: db.search(q, limit) });
+        }
+        case '/api/island/summary': return reply(island());
+        case '/api/state/desktop': return reply(db.getState('desktop'));
+        case '/api/upstream/status': return reply(await upstream.getStatus({ refresh: query.get('refresh') === '1' }));
+        case '/api/config': return reply(publicConfig());
+      }
+      const detail = /^\/api\/ai\/sessions\/(codex|antigravity)\/([^/]+)$/.exec(path);
+      if (detail) {
+        const session = await providers.get(detail[1]).getSession(decode(detail[2]),
+          { includeSystem: query.get('includeSystem') === '1' });
+        return reply(session || fail(404, 'Session not found'));
+      }
+      const job = /^\/api\/ai\/jobs\/([^/]+)$/.exec(path);
+      if (job) return reply(db.getJob(job[1]) || fail(404, 'Job not found'));
+      const files = /^\/api\/deskbox\/boxes\/([^/]+)\/files$/.exec(path);
+      if (files) {
+        const entries = await loadFiles(files[1], query.get('subpath') ?? '');
+        syncFiles();
+        return reply({ files: entries });
+      }
+    }
+
+    const body = ['PUT', 'PATCH', 'POST'].includes(method) ? await readBody(req) : {};
+    if (!access.local && (path === '/api/remote/exec' || (path === '/api/remote/action' && body.action === 'lock'))) {
+      if (!access.explicit || body.confirm !== true) fail(403, 'Explicit pairing token and confirm: true required');
+    }
+    if (method === 'POST') {
+      switch (path) {
+        case '/api/auth/regenerate':
+          if (!access.local) fail(403, 'Regeneration is local only');
+          auth.regenerate();
+          disconnect();
+          return reply(auth.pairing(urls()));
+        case '/api/ai/send': {
+          const adapter = providers.get(body.provider);
+          if (!adapter) fail(400, 'Unknown provider');
+          return reply(await adapter.sendMessage(body));
+        }
+        case '/api/remote/exec': return reply(await remote.execCommand(body));
+        case '/api/remote/input': return reply(await remote.sendInput(body));
+        case '/api/tunnel/start':
+          if (!access.local) fail(403, 'Tunnel control is local only');
+          return reply(await tunnel.start());
+        case '/api/tunnel/stop':
+          if (!access.local) fail(403, 'Tunnel control is local only');
+          return reply(tunnel.stop());
+        case '/api/sidecars/meshcentral/start':
+          if (!access.local) fail(403, 'Sidecar control is local only');
+          return reply(await meshcentral.start());
+        case '/api/sidecars/meshcentral/stop':
+          if (!access.local) fail(403, 'Sidecar control is local only');
+          return reply(meshcentral.stop());
+        case '/api/remote/action': {
+          const result = await remote.runAction(body);
+          if (body.action === 'clipboard_push' || body.action === 'clipboard_pull') {
+            clipboard(db.saveClipboard({ text: result.text, source: body.action === 'clipboard_push' ? 'web' : 'windows' }));
+          }
+          return reply(result);
+        }
+        case '/api/deskbox/boxes': return reply(changedBoxes(await deskbox.addBox(body)));
+        case '/api/deskbox/open': return reply(await deskbox.openInExplorer(body.targetPath ?? body.path));
+        case '/api/deskbox/new-file': {
+          const { boxId, subpath = '', name, content, overwrite } = body;
+          const file = await deskbox.createFile(boxId, subpath, name, content, { overwrite });
+          await loadFiles(boxId, subpath);
+          syncFiles();
+          return reply(update('file', file));
+        }
+        case '/api/productivity/todos': return reply(update('todo', db.saveTodo(body)));
+        case '/api/productivity/notes': return reply(update('note', db.saveNote(body)));
+        case '/api/productivity/clipboard':
+          if (body.push === true) await deskbox.writeWindowsClipboard(body.text);
+          return reply(clipboard(db.saveClipboard(body)));
+        case '/api/upstream/smoke-test': return reply(await upstream.runSmokeTests());
+      }
+    }
+    if (method === 'PUT' && path === '/api/state/desktop') {
+      return reply(update('desktop', db.setState('desktop', body)));
+    }
+    if (method === 'PUT' && path === '/api/config') {
+      if (!access.local && ['host', 'port', 'sidecars', 'antigravity', 'deskboxBoxes'].some(k => Object.hasOwn(body, k)))
+        fail(403, 'Edit network, credential and folder settings on the local Hub');
+      const result = saveConfig(body);
+      if (body.deskboxBoxes) changedBoxes();
+      lastRefresh = 0;
+      return reply(update('config', result));
+    }
+    const annotations = /^\/api\/ai\/sessions\/antigravity\/([^/]+)$/.exec(path);
+    if (method === 'PATCH' && annotations) {
+      return reply(await antigravity.updateConversation({ conversationId: decode(annotations[1]), annotations: body.annotations }));
+    }
+    const box = /^\/api\/deskbox\/boxes\/([^/]+)$/.exec(path);
+    if (method === 'DELETE' && box) return reply(changedBoxes(deskbox.removeBox(box[1])));
+    const item = /^\/api\/productivity\/(todos|notes|clipboard)\/([^/]+)$/.exec(path);
+    if (item) {
+      const [, collection, id] = item;
+      const kind = { todos: 'todo', notes: 'note', clipboard: 'clipboard' }[collection];
+      if (method === 'DELETE') {
+        const result = db.deleteItem(kind, id);
+        return reply(kind === 'clipboard' ? clipboard(result) : update(kind, result));
+      }
+      if (method === 'PATCH') {
+        if (kind === 'clipboard') return reply(clipboard(db.saveClipboard(body, id)));
+        return reply(update(kind, kind === 'todo' ? db.saveTodo(body, id) : db.saveNote(body, id)));
+      }
+    }
+    fail(404, 'API route not found');
+  }
+
+  const timers = [];
+  function every(ms, callback) {
+    timers.push(setInterval(callback, ms).unref());
+  }
+  function warm() {
+    refreshSessions().catch(error => console.warn('Session refresh failed:', error.code ?? error.name));
+  }
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      checkOrigin(req, network.hosts, tunnel.getHostname());
+      const url = new URL(req.url, 'http://localhost');
+      const access = auth.authenticate(req, url);
+      if (!access.allowed) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); socket.destroy(); return; }
+      const proxy = /^\/proxy\/([a-zA-Z]+)(\/[^?]*)?(\?.*)?$/.exec(req.url);
+      if (!proxy) { socket.destroy(); return; }
+      remote.proxyUpgrade(req, socket, head, proxy[1], (proxy[2] || '/') + (proxy[3] || ''));
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  server.once('listening', () => {
+    if (background) {
+      warm();
+      every(15000, warm);
+      every(60000, () => { network = localNetwork(); });
+      if (config.autoStartMeshCentral) {
+        meshcentral.start()
+          .then(st => {
+            if (st.ready && !config.sidecars.meshCentralUrl) saveConfig({ sidecars: { meshCentralUrl: st.url } });
+            console.log('MeshCentral sidecar:', st.ready ? st.url : (st.error || 'initializing'));
+          })
+          .catch(err => console.warn('MeshCentral autostart skipped:', err.message));
+      }
+      if (config.autoStartTunnel) {
+        tunnel.start({ auto: true })
+          .then(st => console.log('Cloudflare HTTPS Tunnel ready:', st.publicUrl))
+          .catch(err => console.warn('Tunnel autostart retrying in 20s:', err.message));
+      }
+    }
+    every(15000, () => broadcast(': heartbeat\n\n'));
+    every(2000, () => {
+      if (clients.size) {
+        emit('metrics', system.getMetrics());
+        emit('island_update', island());
+      }
+    });
+  });
+  const close = server.close.bind(server);
+  server.close = callback => {
+    disconnect();
+    return close(callback);
+  };
+  server.once('close', () => {
+    closed = true;
+    for (const timer of timers) clearInterval(timer);
+    tunnel.close();
+    meshcentral.close();
+    system.close();
+    codex.close();
+    antigravity.close();
+    db.close();
+  });
+  server.hub = { config, db, auth, codex, antigravity, deskbox, system, remote, upstream, tunnel, meshcentral };
+  return server;
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const server = createServer();
+  const { port, host } = server.hub.config;
+  server.once('error', error => {
+    console.error('未定义工作台启动失败:', error.message);
+    server.close();
+    process.exitCode = 1;
+  });
+  server.listen(port, host, () => {
+    console.log('未定义 Workbench ' + pkg.version + ' listening on ' + host + ':' + server.address().port);
+  });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close());
+}

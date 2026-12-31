@@ -1,0 +1,523 @@
+import {
+  $,
+  $$,
+  state as s,
+  mode,
+  on,
+  emit,
+  themes,
+  icon,
+  btn,
+  esc,
+  enc,
+  api,
+  post,
+  setToken,
+  report,
+  toast,
+  modal,
+  refreshProductivity,
+} from './api.js';
+import {
+  views,
+  render,
+  sessions,
+  refreshConversation,
+  refreshSessionsUI,
+  paintLive,
+  inspector,
+  jobsUI,
+  copyPair,
+} from './views.js';
+import { boxesView, widgets, refreshFiles } from './deskbox.js';
+import { mountIsland } from './island.js';
+
+const key = 'symhub.desktop',
+  body = document.body;
+let stream,
+  debounce,
+  pending = false,
+  saving = false,
+  routeId = 0,
+  filter = 'all',
+  initialized = false;
+const readLocal = () => {
+  try {
+    return JSON.parse(localStorage.getItem(key));
+  } catch {
+    return null;
+  }
+};
+function layout(value) {
+  s.desktop = { theme: 'system', detached: {}, ...value };
+  if (!Object.hasOwn(themes, s.desktop.theme)) s.desktop.theme = 'system';
+  document.documentElement.dataset.theme = s.desktop.theme;
+  try {
+    localStorage.setItem(key, JSON.stringify(s.desktop));
+  } catch {}
+  $$('.appearances button').forEach((b) =>
+    b.setAttribute('aria-pressed', String(s.desktop.theme === b.dataset.theme)),
+  );
+  $('meta[name=theme-color]').content = getComputedStyle(document.documentElement)
+    .getPropertyValue('--canvas')
+    .trim();
+  emit('layout');
+}
+async function sync(leaving = false) {
+  if (!pending || (saving && !leaving)) return;
+  pending = false;
+  saving = true;
+  const value = s.desktop;
+  try {
+    await api('state/desktop', 'PUT', value, { keepalive: leaving });
+    if (value === s.desktop) localStorage.removeItem(key + '.dirty');
+  } catch (err) {
+    pending = true;
+    report(err);
+  } finally {
+    saving = false;
+    if (pending && !leaving) {
+      clearTimeout(debounce);
+      debounce = setTimeout(sync, 3000);
+    }
+  }
+}
+on('save', (patch) => {
+  pending = true;
+  layout({ ...s.desktop, ...patch });
+  localStorage.setItem(key + '.dirty', '1');
+  clearTimeout(debounce);
+  debounce = setTimeout(sync, 320);
+});
+window.addEventListener('pagehide', () => sync(true));
+window.addEventListener('online', () => sync());
+matchMedia('(prefers-color-scheme: dark)').onchange = () => layout(s.desktop);
+function chrome() {
+  const nav = Object.entries(views)
+    .map(
+      ([id, title]) =>
+        `<button data-view="${id}">${icon(id, 20)}${id === 'remote' ? '<span class="long">电脑与远控</span><span class="short">远控</span>' : title}</button>`,
+    )
+    .join('');
+  const logo =
+    '<a class="logo" href="/"><img src="/icon.svg" alt=""><span>未定义<small>个人工作台</small></span></a>';
+  const shell = $('#shell');
+  if (mode === 'island') {
+    shell.replaceChildren();
+    return;
+  }
+  shell.innerHTML = `<aside class="sidebar">${logo}<nav>${nav}</nav>
+    <div class="row"><h3>AI 会话</h3>${btn('new-chat', 'plus', '新建 AI 会话')}</div>
+    <label class="filter">${icon('search', 16)}<input type="search" placeholder="搜索会话" aria-label="搜索会话"></label>
+    <div class="segments">${['all', 'codex', 'antigravity'].map((p, i) => `<button data-filter="${p}">${['全部', 'Codex', 'Antigravity'][i]}</button>`).join('')}</div>
+    <div id="quick"></div><footer><i class="beacon"></i><span id="connection-label">正在连接</span><small>v${esc(s.health.version)}</small></footer></aside>
+    <div class="topbar"><div class="top-left">${logo}<span class="live-label"><i class="beacon"></i> 实时同步</span></div>
+    <div class="tools">${btn('search', 'search', '全局搜索') + btn('inspector', 'right', '切换检查器')}</div></div>
+    <main><header><div><h1></h1><small id="date"></small></div>
+      <button class="search liquid" data-act="search">${icon('search')} 搜索会话、文件、便签… <kbd>⌘ K</kbd></button>
+    </header><div id="view" class="stack"></div></main>
+    <div id="shade"></div><aside class="inspector"><div class="row"><h2>检查器</h2>${btn('inspector', 'right', '收起检查器')}</div><div id="inspection"></div></aside>
+    <nav class="CompactDock liquid">${nav}</nav>`;
+  $$('.topbar .icon').forEach((b) => b.classList.add('liquid'));
+  $('.filter input').oninput = quick;
+  $('#shade').onclick = () => body.classList.remove('drawer');
+  $('#date').textContent = new Intl.DateTimeFormat('zh-CN', {
+    month: 'long',
+    day: 'numeric',
+    weekday: 'long',
+  }).format(new Date());
+  body.classList.toggle('collapsed', localStorage.getItem('symhub.collapsed') === '1');
+  quick();
+}
+function quick() {
+  if (!$('#quick')) return;
+  const q = $('.filter input').value.toLowerCase();
+  $$('[data-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === filter)));
+  $('#quick').innerHTML = sessions(
+    s.sessions.filter(
+      (a) =>
+        (filter === 'all' || a.provider === filter) &&
+        [a.title, a.preview, a.model].join(' ').toLowerCase().includes(q),
+    ),
+    true,
+  );
+}
+function route() {
+  const [view, provider, id] = location.hash.slice(1).split('/');
+  return {
+    view: mode === 'desktop' ? 'desktop' : Object.hasOwn(views, view) ? view : 'overview',
+    provider,
+    id: id ? decodeURIComponent(id) : undefined,
+  };
+}
+async function navigate(options) {
+  const { view = 'overview', provider, id, cwd, target } = options;
+  if (!Object.hasOwn(views, view)) return;
+  const hash = '#' + view + (id ? '/' + enc(provider) + '/' + enc(id) : '');
+  if (mode === 'island' || (mode === 'desktop' && view !== 'desktop')) {
+    sessionStorage.setItem('symhub.open', JSON.stringify({ cwd, target }));
+    location.assign('/' + hash);
+    return;
+  }
+  if (mode === 'workbench' && hash !== location.hash && (location.hash || view !== 'overview'))
+    history.pushState(null, '', hash);
+  body.classList.remove('drawer');
+  const ticket = ++routeId;
+  let selected;
+  if (id && view === 'ai') {
+    try {
+      selected = await api('ai/sessions/' + enc(provider) + '/' + enc(id));
+    } catch (err) {
+      report(err);
+    }
+  }
+  if (ticket !== routeId) return;
+  s.view = view;
+  s.selected = selected;
+  $('h1').textContent = views[view];
+  $$('nav [data-view]').forEach((b) => b.setAttribute('aria-current', String(view === b.dataset.view)));
+  window.scrollTo(0, 0);
+  render($('#view'), options);
+  quick();
+}
+on('navigate', navigate);
+window.onpopstate = () => {
+  if (initialized && mode === 'workbench') navigate(route());
+};
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const { act, view, session, provider, filter: value } = b.dataset;
+  if (view) navigate({ view });
+  if (session) navigate({ view: 'ai', provider, id: session });
+  if (value) {
+    filter = value;
+    quick();
+  }
+  if (act === 'new-chat') navigate({ view: 'ai' });
+  if (act === 'search') search();
+  if (act === 'copy-pair') copyPair().catch(report);
+  if (act === 'inspector') {
+    if (innerWidth < 1080 || mode === 'desktop') body.classList.toggle('drawer');
+    else localStorage.setItem('symhub.collapsed', body.classList.toggle('collapsed') ? '1' : '0');
+  }
+});
+function marked(text, q) {
+  const value = String(text || ''),
+    at = value.toLowerCase().indexOf(q.toLowerCase());
+  if (at < 0) return esc(value);
+  return (
+    esc(value.slice(0, at)) +
+    '<mark>' +
+    esc(value.slice(at, at + q.length)) +
+    '</mark>' +
+    esc(value.slice(at + q.length))
+  );
+}
+function search() {
+  if ($('#login').open) return;
+  const el = modal(
+    '全局记忆搜索',
+    '<input autofocus type="search" placeholder="搜索 AI 会话、真实文件、便签、待办…"><div id="results"></div>',
+  );
+  const input = $('input', el),
+    out = $('#results', el);
+  let timer,
+    request,
+    results = [];
+  input.focus();
+  input.oninput = () => {
+    clearTimeout(timer);
+    request?.abort();
+    out.replaceChildren();
+    const q = input.value.trim();
+    if (!q) return;
+    timer = setTimeout(async () => {
+      request = new AbortController();
+      try {
+        const data = await api('search?q=' + enc(q), 'GET', undefined, { signal: request.signal });
+        if (q !== input.value.trim()) return;
+        results = data.results.map((r) => ({
+          ...r,
+          kind: ['codex', 'antigravity'].includes(r.provider) ? 'session' : r.kind || r.type,
+        }));
+        out.innerHTML =
+          Object.entries({ session: 'AI 会话', file: '真实文件', note: '便签', todo: '待办' })
+            .map(([kind, name]) => {
+              const html = results
+                .map((r, i) =>
+                  r.kind === kind
+                    ? `<button data-result="${i}"><b class="ellipsis">${marked(r.title || r.text || r.id, q)}</b><small class="ellipsis">${marked(r.snippet || r.body || r.preview, q)}</small></button>`
+                    : '',
+                )
+                .join('');
+              return html ? `<h3>${name}</h3>${html}` : '';
+            })
+            .join('') || '<small>未找到匹配内容</small>';
+      } catch (err) {
+        if (err.name !== 'AbortError') out.textContent = err.message;
+      }
+    }, 160);
+  };
+  out.onclick = (e) => {
+    const item = results[e.target.closest('button')?.dataset.result];
+    if (!item) return;
+    el.close();
+    navigate(
+      item.kind === 'session'
+        ? { view: 'ai', id: item.id, provider: item.provider }
+        : { view: 'desktop', target: item },
+    );
+  };
+  input.onkeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      el.close();
+      return;
+    }
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      $('button', out)?.click();
+    }
+  };
+  el.onclose = () => {
+    clearTimeout(timer);
+    request?.abort();
+  };
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    body.classList.remove('drawer');
+    if ($('#modal')?.open) $('#modal').close();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    search();
+  }
+});
+async function loadSessions() {
+  const data = await api('ai/sessions?limit=80');
+  const a = s.selected;
+  const changed = a && data.sessions.find((item) => item.id === a.id && item.provider === a.provider);
+  s.sessions = data.sessions;
+  s.ag = data.antigravity || {};
+  if (changed && (changed.updatedAt !== a.updatedAt || changed.messageCount !== a.messageCount))
+    refreshConversation().catch(report);
+  quick();
+  refreshSessionsUI();
+  inspector();
+}
+async function overview() {
+  const data = await api('overview');
+  s.summary = { ...s.summary, ...data };
+  s.ag = data.antigravity;
+  emit('live');
+}
+on('live', paintLive);
+on('productivity', () => widgets());
+on('sessions', () => loadSessions().catch(report));
+on('sent', async (result) => {
+  s.focusJob = result.jobId;
+  try {
+    if (result.jobId) {
+      const job = await api('ai/jobs/' + enc(result.jobId));
+      const current = s.jobs.find((item) => item.id === job.id);
+      if (!current || current.status === 'running') jobUpdate(job);
+      else jobsUI();
+    }
+    emit('sessions');
+  } catch (err) {
+    report(err);
+  }
+});
+function jobUpdate(job) {
+  s.jobs = [job, ...s.jobs.filter((j) => j.id !== job.id)].slice(0, 50);
+  if (job.status === 'running') s.focusJob = job.id;
+  jobsUI();
+  if (job.status !== 'running' && job.sessionId && job.sessionId === s.selected?.id)
+    refreshConversation().catch(report);
+}
+function metrics(m) {
+  s.metrics = m;
+  const { cpu, memory, network } = m;
+  Object.assign(s.summary, { cpu, memory, network });
+  s.samples.push({
+    cpu: +cpu.percent || 0,
+    ram: +memory.percent || 0,
+    rx: +network.rxBps || 0,
+    tx: +network.txBps || 0,
+  });
+  if (s.samples.length > 30) s.samples.shift();
+  emit('live');
+}
+let refreshTimer;
+function refreshWidgets() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => Promise.all([refreshProductivity(), overview()]).catch(report), 120);
+}
+function connected(value) {
+  s.connected = value;
+  $$('.sidebar footer .beacon,.live-label .beacon').forEach((el) => el.classList.toggle('live', value));
+  if ($('#connection-label')) $('#connection-label').textContent = value ? '实时连接' : '重新连接中';
+  if ($('.live-label')) $('.live-label').lastChild.textContent = value ? ' 实时同步' : ' 连接中';
+  inspector();
+}
+function listen() {
+  stream?.close();
+  stream = new EventSource('/api/events');
+  const events = {
+    metrics,
+    island_update: (data) => {
+      Object.assign(s.summary, data);
+      emit('live');
+    },
+    ai_job_update: jobUpdate,
+    clipboard_update: refreshWidgets,
+    state_update: ({ key: name, value }) => {
+      if (name === 'desktop' && !saving && !pending) layout(value);
+      if (name === 'boxes') {
+        s.boxes = value;
+        boxesView();
+        overview().catch(report);
+      }
+      if (name === 'file') refreshFiles();
+      if (name === 'todo' || name === 'note') refreshWidgets();
+      if (name === 'tunnel' || name === 'meshcentral') {
+        s.health[name] = value;
+        s.summary[name] = value;
+        if (s.health.auth?.local) {
+          api('auth/pairing').then((p) => { s.pairing = p; inspector(); }).catch(() => {});
+        }
+        inspector();
+      }
+      if (name === 'config')
+        api('config')
+          .then((c) => (s.config = c))
+          .catch(report);
+    },
+  };
+  for (const [name, fn] of Object.entries(events))
+    stream.addEventListener(name, (e) => fn(JSON.parse(e.data)));
+  let reconnect = false;
+  stream.onopen = () => {
+    connected(true);
+    if (reconnect) {
+      refreshWidgets();
+      emit('sessions');
+      api('state/desktop')
+        .then((value) => {
+          if (value && !pending && !saving) layout(value);
+        })
+        .catch(report);
+      api('deskbox/boxes')
+        .then(({ boxes }) => {
+          s.boxes = boxes;
+          boxesView();
+        })
+        .catch(report);
+      api('ai/jobs')
+        .then(({ jobs }) => {
+          s.jobs = jobs;
+          jobsUI();
+        })
+        .catch(report);
+    }
+    reconnect = true;
+  };
+  stream.onerror = () => {
+    connected(false);
+    api('health').catch(report);
+  };
+}
+function login() {
+  stream?.close();
+  const el = $('#login');
+  if (el.open) return;
+  $('#modal').close();
+  el.innerHTML = `<form class="stack"><img width="52" src="/icon.svg" alt=""><h2>配对 未定义</h2><p>在电脑的「设置 → 手机配对」中扫码或复制配对码。</p>
+    <input type="password" name="token" required autocomplete="off" placeholder="输入配对码"><span role="alert" class="bad"></span><button class="primary">连接工作台</button></form>`;
+  el.oncancel = (e) => e.preventDefault();
+  $('form', el).onsubmit = async (e) => {
+    e.preventDefault();
+    const token = e.target.elements.token.value.trim();
+    try {
+      await post('auth/login', { token });
+      setToken(token);
+      el.close();
+      el.replaceChildren();
+      if (initialized) {
+        listen();
+        await overview();
+        await loadSessions();
+        await refreshProductivity();
+      } else await start();
+    } catch (err) {
+      if (el.open) $('[role=alert]', el).textContent = err.message;
+      else report(err);
+    }
+  };
+  el.showModal();
+}
+on('unauthorized', login);
+async function start() {
+  try {
+    const url = new URL(location.href);
+    if (url.searchParams.has('token')) {
+      setToken(url.searchParams.get('token'));
+      url.searchParams.delete('token');
+      history.replaceState(null, '', url);
+    }
+    s.health = await api('health');
+    const results = await Promise.allSettled([
+      api('state/desktop'),
+      api('overview'),
+      api('system/metrics'),
+      api('productivity/state'),
+      api('ai/sessions?limit=80'),
+      api('deskbox/boxes'),
+      api('ai/jobs'),
+      api('config'),
+      s.health.auth.local ? api('auth/pairing') : null,
+    ]);
+    if ($('#login').open) return;
+    const [desktop, summary, m, prod, list, boxes, jobs, config, pairing] = results.map((r) => r.value);
+    const dirty = localStorage.getItem(key + '.dirty');
+    layout(dirty ? readLocal() : desktop || readLocal());
+    if (dirty) {
+      pending = true;
+      sync();
+    }
+    Object.assign(s, {
+      summary: summary || {},
+      productivity: prod || s.productivity,
+      sessions: list?.sessions || [],
+      ag: list?.antigravity || summary?.antigravity || {},
+      boxes: boxes?.boxes || [],
+      jobs: jobs?.jobs || [],
+      config: config || {},
+      pairing,
+    });
+    if (m) metrics(m);
+    chrome();
+    mountIsland();
+    if (mode !== 'island') {
+      const extra = JSON.parse(sessionStorage.getItem('symhub.open') || '{}');
+      sessionStorage.removeItem('symhub.open');
+      await navigate({ ...route(), ...extra });
+    }
+    initialized = true;
+    listen();
+    for (const result of results) if (result.status === 'rejected') report(result.reason);
+    setInterval(() => {
+      if (!document.hidden && !$('#login').open) emit('sessions');
+    }, 30000);
+  } catch (err) {
+    if (err.status === 401) return;
+    $('#shell').innerHTML =
+      '<div class="loading stack">无法连接 SymHub 主机。<button class="primary">重试</button></div>';
+    $('.loading button').onclick = () => location.reload();
+    if (navigator.onLine) report(err);
+  }
+}
+if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('/sw.js').catch(report);
+start();

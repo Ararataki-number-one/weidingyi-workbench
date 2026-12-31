@@ -1,0 +1,12 @@
+{
+  "name": "symhub-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test",
+    "smoke": "node --test server/tests/smoke.test.mjs"
+  }
+}

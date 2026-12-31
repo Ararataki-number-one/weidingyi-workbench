@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "weidingyi.workbench",
+  "name": "未定义 · AI 控制台",
+  "version": "1.0.0",
+  "author": "未定义",
+  "description": "实时查看 Codex/Antigravity 活跃状态、网速负载并一键派发任务",
+  "capabilities": ["http-and-rss-feeds", "script-sandbox", "interactive-http"],
+  "defaultSize": { "width": 370, "height": 360 },
+  "state": { "draft": "" },
+  "sources": [
+    { "id": "island", "type": "httpJson", "url": "http://127.0.0.1:4318/api/island/summary", "intervalMs": 10000 },
+    { "id": "overview", "type": "httpJson", "url": "http://127.0.0.1:4318/api/overview", "intervalMs": 20000 }
+  ],
+  "script": { "entry": "logic.js", "tickIntervalMs": 0 },
+  "capsule": { "title": "未定义", "summary": "${$computed.activity}" },
+  "root": "panel",
+  "elements": {
+    "panel": {
+      "type": "Stack", "spacing": 8, "padding": "14,10,14,12",
+      "children": ["heading", "network", "load", "overview", "draft", "dispatch", "result", "links"]
+    },
+    "heading": { "type": "Text", "text": "${$computed.activity}" },
+    "network": { "type": "Text", "text": "${$computed.network}" },
+    "load": { "type": "Text", "text": "${$computed.load}" },
+    "overview": { "type": "Text", "text": "${$computed.overview}", "style": "caption" },
+    "draft": { "type": "Input", "bind": "state.draft", "placeholder": "输入任务发给 Codex 或 Antigravity…" },
+    "dispatch": { "type": "Grid", "columns": "*,*", "spacing": 8, "children": ["codex", "antigravity"] },
+    "codex": {
+      "type": "Button", "column": 0, "text": "发给 Codex",
+      "onClick": { "type": "script.run", "fn": "sendCodex" }
+    },
+    "antigravity": {
+      "type": "Button", "column": 1, "text": "发给 Antigravity",
+      "onClick": { "type": "script.run", "fn": "sendAntigravity" }
+    },
+    "result": { "type": "Text", "text": "${$computed.result}", "style": "caption" },
+    "links": { "type": "Grid", "columns": "*,*", "spacing": 8, "children": ["refresh", "open"] },
+    "refresh": { "type": "Button", "column": 0, "text": "刷新状态", "onClick": { "type": "source.refresh" } },
+    "open": {
+      "type": "Button", "column": 1, "text": "打开未定义",
+      "onClick": { "type": "url.open", "url": "http://127.0.0.1:4318/" }
+    }
+  }
+}

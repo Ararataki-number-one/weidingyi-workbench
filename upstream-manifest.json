@@ -1,0 +1,140 @@
+[
+  {
+    "id": "codex",
+    "name": "Codex CLI",
+    "repo": "openai/codex",
+    "category": "ai",
+    "integrationMode": "adapter",
+    "installCmd": "npm install -g @openai/codex@latest",
+    "detectCmd": "codex --version",
+    "updateCmd": "npm install -g @openai/codex@latest",
+    "docsUrl": "https://github.com/openai/codex#readme"
+  },
+  {
+    "id": "symhost",
+    "name": "SymHost",
+    "repo": "Mukicheung/SymHost",
+    "category": "workbench",
+    "integrationMode": "reference",
+    "installCmd": "git clone https://github.com/Mukicheung/SymHost.git",
+    "defaultUrl": "http://127.0.0.1:8889",
+    "updateCmd": "git -C SymHost pull --ff-only",
+    "docsUrl": "https://github.com/Mukicheung/SymHost#readme"
+  },
+  {
+    "id": "nodelane-island",
+    "name": "NodeLane Island",
+    "repo": "Wy2926/nodelane-island",
+    "category": "desktop",
+    "integrationMode": "plugin",
+    "installCmd": "Start-Process 'https://github.com/Wy2926/nodelane-island/releases/latest'",
+    "detectCmd": "(Get-Item -LiteralPath \"$env:LOCALAPPDATA\\Programs\\NodeLane Island\\island.exe\").VersionInfo.ProductVersion",
+    "updateCmd": "Start-Process 'https://github.com/Wy2926/nodelane-island/releases/latest'",
+    "docsUrl": "https://github.com/Wy2926/nodelane-island#readme"
+  },
+  {
+    "id": "deskbox",
+    "name": "DeskBox",
+    "repo": "Tianyu199509/DeskBox",
+    "category": "desktop",
+    "integrationMode": "plugin",
+    "installCmd": "Start-Process 'https://github.com/Tianyu199509/DeskBox/releases/latest'",
+    "detectCmd": "(Get-Item -LiteralPath \"$env:LOCALAPPDATA\\Programs\\DeskBox\\DeskBox.exe\").VersionInfo.ProductVersion",
+    "updateCmd": "Start-Process 'https://github.com/Tianyu199509/DeskBox/releases/latest'",
+    "docsUrl": "https://github.com/Tianyu199509/DeskBox#readme"
+  },
+  {
+    "id": "meshcentral",
+    "name": "MeshCentral",
+    "repo": "Ylianst/MeshCentral",
+    "category": "remote",
+    "integrationMode": "sidecar",
+    "installCmd": "npm install meshcentral@latest",
+    "detectCmd": "npm list meshcentral --depth=0",
+    "defaultUrl": "https://127.0.0.1:443",
+    "updateCmd": "npm install meshcentral@latest",
+    "docsUrl": "https://github.com/Ylianst/MeshCentral#readme"
+  },
+  {
+    "id": "quickdesk",
+    "name": "QuickDesk",
+    "repo": "barry-ran/QuickDesk",
+    "category": "remote",
+    "integrationMode": "sidecar",
+    "installCmd": "Start-Process 'https://github.com/barry-ran/QuickDesk/releases/latest'",
+    "detectCmd": "Get-Process -Name QuickDesk",
+    "updateCmd": "Start-Process 'https://github.com/barry-ran/QuickDesk/releases/latest'",
+    "docsUrl": "https://github.com/barry-ran/QuickDesk#readme"
+  },
+  {
+    "id": "farfield",
+    "name": "Farfield",
+    "repo": "achimala/farfield",
+    "category": "ai",
+    "integrationMode": "sidecar",
+    "installCmd": "npm install @farfield/server@latest",
+    "detectCmd": "npm list @farfield/server --depth=0",
+    "defaultUrl": "http://127.0.0.1:4311",
+    "updateCmd": "npm install @farfield/server@latest",
+    "docsUrl": "https://github.com/achimala/farfield#readme"
+  },
+  {
+    "id": "porta",
+    "name": "Porta",
+    "repo": "L1M80/porta",
+    "category": "ai",
+    "integrationMode": "sidecar",
+    "installCmd": "git clone https://github.com/L1M80/porta.git; if ($?) { pnpm -C porta install --frozen-lockfile }",
+    "defaultUrl": "http://127.0.0.1:3070",
+    "updateCmd": "git -C porta pull --ff-only; if ($?) { pnpm -C porta install --frozen-lockfile }",
+    "docsUrl": "https://github.com/L1M80/porta#readme"
+  },
+  {
+    "id": "glances",
+    "name": "Glances",
+    "repo": "nicolargo/glances",
+    "category": "monitoring",
+    "integrationMode": "sidecar",
+    "installCmd": "py -m pip install --upgrade \"glances[web]>=4,<5\"",
+    "detectCmd": "glances --version",
+    "defaultUrl": "http://127.0.0.1:61208",
+    "updateCmd": "py -m pip install --upgrade \"glances[web]>=4,<5\"",
+    "docsUrl": "https://github.com/nicolargo/glances#readme"
+  },
+  {
+    "id": "tailscale",
+    "name": "Tailscale",
+    "repo": "tailscale/tailscale",
+    "category": "network",
+    "integrationMode": "sidecar",
+    "installCmd": "winget install --id Tailscale.Tailscale --exact",
+    "detectCmd": "tailscale version",
+    "updateCmd": "winget upgrade --id Tailscale.Tailscale --exact",
+    "docsUrl": "https://github.com/tailscale/tailscale#readme"
+  },
+  {
+    "id": "sessionview",
+    "name": "SessionView",
+    "repo": "tyql688/sessionview",
+    "category": "ai",
+    "integrationMode": "reference",
+    "installCmd": "Start-Process 'https://github.com/tyql688/sessionview/releases/latest'",
+    "detectCmd": "Get-Process -Name SessionView",
+    "defaultUrl": "http://127.0.0.1:9921",
+    "updateCmd": "Start-Process 'https://github.com/tyql688/sessionview/releases/latest'",
+    "docsUrl": "https://github.com/tyql688/sessionview#readme",
+    "optional": true
+  },
+  {
+    "id": "rustdesk",
+    "name": "RustDesk",
+    "repo": "rustdesk/rustdesk",
+    "category": "remote",
+    "integrationMode": "reference",
+    "installCmd": "Start-Process 'https://github.com/rustdesk/rustdesk/releases/latest'",
+    "detectCmd": "Get-Process -Name RustDesk",
+    "updateCmd": "Start-Process 'https://github.com/rustdesk/rustdesk/releases/latest'",
+    "docsUrl": "https://github.com/rustdesk/rustdesk#readme",
+    "optional": true
+  }
+]

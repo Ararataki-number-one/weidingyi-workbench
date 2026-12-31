@@ -1,5 +1,5 @@
 name: Windows
-on:
+'on':
   push:
     branches: [main]
     tags: ['v*']
@@ -8,22 +8,159 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
-  build:
-    runs-on: windows-latest
+  build-island:
+    runs-on: windows-2025
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Patch Island and check LuaJIT
+        working-directory: upstream/nodelane-island
+        run: |
+          git apply --check ../../patches/nodelane-island.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git apply ../../patches/nodelane-island.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Test-Path third_party/luajit/src/lua.h -PathType Leaf)) {
+            throw 'LuaJIT submodule is missing'
+          }
+
+      - name: Build unsigned Island with the pinned Rust toolchain
+        working-directory: upstream/nodelane-island
+        shell: powershell
+        run: |
+          rustup component add rust-docs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\scripts\package.ps1 -Unsigned
+
+      - name: Stage Island runtime and bundled plugin
+        run: |
+          $archive = @(Get-ChildItem upstream/nodelane-island/dist/*-UNSIGNED.zip -File)
+          if ($archive.Count -ne 1) { throw 'Expected one unsigned Island archive' }
+          Expand-Archive -LiteralPath $archive[0].FullName -DestinationPath engine-island
+          Remove-Item -LiteralPath engine-island/island-updater.exe, engine-island/manifest.json
+          Copy-Item upstream/nodelane-island/LICENSE engine-island/LICENSE
+          New-Item -ItemType Directory engine-island/bundled-plugins
+          Copy-Item integrations/nodelane-island/weidingyi_island.lua engine-island/bundled-plugins/
+          foreach ($file in 'island.exe','island-preferences.exe','lua51.dll','bundled-plugins/weidingyi_island.lua','LICENSE','THIRD-PARTY-NOTICES.txt') {
+            if (!(Test-Path "engine-island/$file" -PathType Leaf)) { throw "Missing Island file $file" }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-island-win-x64
+          path: engine-island/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-deskbox:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/deskbox-dotnet
+        with:
+          dotnet-version: '10.0.404'
+
+      - name: Prepare pinned toolchains and commit the tray patch locally
+        working-directory: upstream/deskbox
+        run: |
+          if ((dotnet --version) -ne '10.0.404') { throw 'Unexpected .NET SDK' }
+          rustup show
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git apply --check ../../patches/deskbox.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git apply ../../patches/deskbox.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -c user.name=CI -c user.email=ci@weidingyi.local commit -am "weidingyi: managed tray hide"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $changes = git status --porcelain
+          if ($LASTEXITCODE -or $changes) { throw 'DeskBox working tree must be clean' }
+
+      - name: Publish DeskBox Native AOT
+        working-directory: upstream/deskbox
+        shell: pwsh
+        run: .\scripts\publish-aot-retail.ps1 -Platform x64
+
+      - name: Stage DeskBox and package the QuickJS widget
+        run: |
+          $publish = 'upstream/deskbox/.artifacts/aot-retail/win-x64/publish'
+          if (!(Test-Path "$publish/DeskBox.exe" -PathType Leaf)) { throw 'Missing AOT output' }
+          New-Item -ItemType Directory engine-deskbox
+          Copy-Item "$publish/*" engine-deskbox/ -Recurse -Exclude '*.pdb'
+          Copy-Item upstream/deskbox/LICENSE, upstream/deskbox/LICENSING.md engine-deskbox/
+          Compress-Archive -Path integrations/deskbox/weidingyi-workbench/* -DestinationPath widget.zip
+          $zip = [IO.Compression.ZipFile]::OpenRead("$PWD/widget.zip")
+          try {
+            if ($zip.Entries.Count -ne 2 -or !$zip.GetEntry('manifest.json') -or !$zip.GetEntry('logic.js')) {
+              throw 'Widget must contain only manifest.json and logic.js at its root'
+            }
+          } finally { $zip.Dispose() }
+          Move-Item widget.zip engine-deskbox/weidingyi-workbench.dbxwidget
+          foreach ($file in 'DeskBox.exe','deskbox_native.dll','deskbox_qjs.dll','weidingyi-workbench.dbxwidget','LICENSE','LICENSING.md') {
+            if (!(Test-Path "engine-deskbox/$file" -PathType Leaf)) { throw "Missing DeskBox file $file" }
+          }
+          if (Get-ChildItem engine-deskbox -Recurse -File -Filter '*.pdb') { throw 'Unexpected debug symbols' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-deskbox-win-x64
+          path: engine-deskbox/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: [build-island, build-deskbox]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - uses: dtolnay/rust-toolchain@stable
-      - name: Integrate native hooks and check JavaScript
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-island-win-x64
+          path: desktop/src-tauri/engines/island/
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-deskbox-win-x64
+          path: desktop/src-tauri/engines/deskbox/
+
+      - name: Integrate native hooks and validate sources
         run: |
           node desktop/integrate.mjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Get-ChildItem web/js/*.js | ForEach-Object {
-            node --check $_.FullName
+          $scripts = git -c core.quotePath=false ls-files -- '*.js' '*.mjs' '*.cjs'
+          if ($LASTEXITCODE -or !$scripts) { throw 'Cannot enumerate JavaScript sources' }
+          foreach ($file in $scripts) {
+            node --check $file
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          Get-Content integrations/deskbox/weidingyi-workbench/manifest.json -Raw | ConvertFrom-Json | Out-Null
+          $resources = (Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).bundle.resources
+          if ($resources.'engines/' -ne 'engines/' -or $resources.'../../THIRD_PARTY_NOTICES.md' -ne 'THIRD_PARTY_NOTICES.md') {
+            throw 'NSIS resources must include engines and third-party notices'
           }
       - run: node --test
       - run: cargo test --locked
@@ -38,15 +175,28 @@ jobs:
           Copy-Item $installer[0].FullName weidingyi-desktop-setup.exe
           New-Item -ItemType Directory portable
           Copy-Item "$release/weidingyi.exe" portable
-          Get-ChildItem "$release/*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination portable
-          Copy-Item "desktop/LICENSE" portable/LICENSE
-          foreach ($entry in @('server','web','package.json','upstream-manifest.json')) {
-            Copy-Item $entry portable -Recurse
+          Get-ChildItem $release -File -Filter '*.dll' | Copy-Item -Destination portable/
+          foreach ($entry in 'LICENSE','THIRD_PARTY_NOTICES.md','server','web','package.json','upstream-manifest.json','desktop/src-tauri/engines') {
+            Copy-Item $entry portable/ -Recurse
           }
-          foreach ($entry in @('web/desktop-box.html','web/desktop-island.html','web/desktop-spotlight.html','server/index.mjs','web/js/native-bridge.js','web/js/native-spotlight.js')) {
-            if (!(Test-Path "portable/$entry")) { throw "Missing $entry" }
-          }
-          Compress-Archive portable/* weidingyi-desktop-portable.zip
+          $required = @(
+            'weidingyi.exe','LICENSE','THIRD_PARTY_NOTICES.md','package.json','upstream-manifest.json',
+            'server/index.mjs','web/index.html','web/js/native-bridge.js',
+            'engines/island/island.exe','engines/island/island-preferences.exe','engines/island/lua51.dll',
+            'engines/island/bundled-plugins/weidingyi_island.lua','engines/island/LICENSE','engines/island/THIRD-PARTY-NOTICES.txt',
+            'engines/deskbox/DeskBox.exe','engines/deskbox/deskbox_native.dll','engines/deskbox/deskbox_qjs.dll',
+            'engines/deskbox/weidingyi-workbench.dbxwidget','engines/deskbox/LICENSE','engines/deskbox/LICENSING.md'
+          )
+          $output = "$PWD/weidingyi-desktop-portable.zip"
+          [IO.Compression.ZipFile]::CreateFromDirectory("$PWD/portable", $output)
+          $zip = [IO.Compression.ZipFile]::OpenRead($output)
+          try {
+            foreach ($file in $required) {
+              $entry = $zip.GetEntry($file)
+              if (!$entry -or !$entry.Length) { throw "Missing or empty ZIP entry $file" }
+            }
+          } finally { $zip.Dispose() }
+
       - uses: actions/upload-artifact@v4
         with:
           name: weidingyi-desktop-windows-x64
@@ -58,7 +208,7 @@ jobs:
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: windows-latest
+    runs-on: windows-2025
     permissions:
       contents: write
     steps:

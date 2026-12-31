@@ -1,4 +1,4 @@
-use crate::hub;
+use crate::{engines, hub};
 use std::{
     env,
     fs::OpenOptions,
@@ -176,6 +176,8 @@ pub fn install_windows_update(
     let allowed_dir = std::env::temp_dir().join("WeidingyiUpdate");
     let installer = weidingyi::validate_installer_path(Path::new(&installer_path), &allowed_dir)?;
     launch(&installer, sha256).map_err(|err| format!("无法启动更新程序：{err}"))?;
+    // READY and GO succeeded. Release both engine trees before the Hub and NSIS.
+    crate::release::<engines::Engines>(&app);
     let hub = guard.take();
     drop(guard);
     drop(hub);

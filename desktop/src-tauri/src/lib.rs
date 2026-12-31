@@ -58,6 +58,41 @@ pub fn discover(base: &Path) -> Option<PathBuf> {
         })
         .map(Path::to_owned)
 }
+pub struct EnginePaths {
+    pub island_exe: PathBuf,
+    pub island_plugins_dir: PathBuf,
+    pub deskbox_exe: PathBuf,
+    pub deskbox_widget_pkg: PathBuf,
+}
+
+pub fn discover_engine_root(base: &Path) -> Option<PathBuf> {
+    std::iter::once(base.join("engines"))
+        .chain(
+            base.ancestors()
+                .map(|dir| dir.join("desktop/src-tauri/engines")),
+        )
+        .find(|root| discover_engines(root).has_engine())
+}
+
+impl EnginePaths {
+    pub fn has_engine(&self) -> bool {
+        self.island_exe.is_file() || self.deskbox_exe.is_file()
+    }
+}
+
+pub fn discover_engines(root: &Path) -> EnginePaths {
+    EnginePaths {
+        island_exe: root.join("island/island.exe"),
+        island_plugins_dir: root.join("island/bundled-plugins"),
+        deskbox_exe: root.join("deskbox/DeskBox.exe"),
+        deskbox_widget_pkg: root.join("deskbox/weidingyi-workbench.dbxwidget"),
+    }
+}
+
+pub fn engine_enabled(layout: &Value, key: &str) -> bool {
+    layout["nativeEngines"][key].as_bool().unwrap_or(true)
+}
+
 pub fn magnetic(dx: f64, top: f64) -> bool {
     dx.abs() < 260. && top.abs() < 96.
 }
@@ -76,7 +111,7 @@ pub fn merge(mut current: Value, patch: Value) -> Value {
         for (key, v) in fields {
             if matches!(
                 key.as_str(),
-                "nativeBoxes" | "nativeDetached" | "nativeKinds" | "nativeTasks"
+                "nativeBoxes" | "nativeDetached" | "nativeKinds" | "nativeTasks" | "nativeEngines"
             ) {
                 if !current[key].is_object() {
                     current[key] = json!({})
@@ -156,6 +191,50 @@ mod tests {
             );
             assert!(validate_installer_path(&file, &dir.join("missing")).is_err());
         });
+    }
+
+    #[test]
+    fn discover_engines_prefers_packaged_files_and_handles_partial_installs() {
+        with_update_dir(|base| {
+            let dev = base.join("desktop/src-tauri/engines");
+            let resources = base.join("target/debug");
+            assert!(discover_engine_root(&resources).is_none());
+            std::fs::create_dir_all(dev.join("deskbox")).unwrap();
+            std::fs::write(dev.join("deskbox/DeskBox.exe"), b"").unwrap();
+            std::fs::create_dir_all(resources.join("engines")).unwrap();
+            std::fs::write(resources.join("engines/.gitkeep"), b"").unwrap();
+            assert_eq!(discover_engine_root(&resources), Some(dev));
+            let root = resources.join("engines");
+            std::fs::create_dir_all(root.join("island/bundled-plugins")).unwrap();
+            std::fs::write(root.join("island/island.exe"), b"").unwrap();
+            assert_eq!(discover_engine_root(&resources), Some(root.clone()));
+            let paths = discover_engines(&root);
+            assert!(paths.island_exe.is_file());
+            assert!(paths.island_plugins_dir.is_dir());
+            assert!(!paths.deskbox_exe.is_file());
+            std::fs::create_dir(root.join("deskbox")).unwrap();
+            std::fs::write(root.join("deskbox/DeskBox.exe"), b"").unwrap();
+            assert!(paths.deskbox_exe.is_file());
+            assert!(!paths.deskbox_widget_pkg.is_file());
+            std::fs::write(root.join("deskbox/weidingyi-workbench.dbxwidget"), b"").unwrap();
+            assert!(paths.deskbox_widget_pkg.is_file());
+        });
+    }
+
+    #[test]
+    fn engine_preferences_are_independent_and_default_on() {
+        assert!(engine_enabled(&Value::Null, "island"));
+        assert!(engine_enabled(
+            &json!({"nativeEngines":{"deskbox":null}}),
+            "deskbox"
+        ));
+        let layout = merge(
+            json!({"nativeEngines":{"deskbox":false},"theme":"system"}),
+            json!({"nativeEngines":{"island":false}}),
+        );
+        assert!(!engine_enabled(&layout, "island"));
+        assert!(!engine_enabled(&layout, "deskbox"));
+        assert_eq!(layout["theme"], "system");
     }
 
     #[test]

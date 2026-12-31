@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "weidingyi.workbench",
+  "name": "未定义 · AI 工作台",
+  "version": "0.4.0",
+  "author": "未定义",
+  "description": "查看本机 AI、网络与隧道状态，直接向 Codex 或 Antigravity 发送任务。",
+  "capabilities": ["http-and-rss-feeds", "script-sandbox", "interactive-http"],
+  "minSize": { "width": 340, "height": 340 },
+  "defaultSize": { "width": 380, "height": 360 },
+  "state": { "draft": "" },
+  "sources": [
+    { "id": "overview", "type": "httpJson", "url": "http://127.0.0.1:4318/api/overview", "intervalMs": 15000 }
+  ],
+  "script": { "entry": "logic.js", "tickIntervalMs": 0 },
+  "capsule": {
+    "title": "未定义",
+    "summary": "${$computed.activity}",
+    "badge": "${$computed.tunnel}",
+    "badgeIsWarning": "${$computed.tone == 'warning'}"
+  },
+  "root": "panel",
+  "elements": {
+    "panel": {
+      "type": "Stack", "spacing": 10, "padding": "14,12,14,12",
+      "children": ["heading", "network", "load", "divider", "draft", "dispatch", "result", "links"]
+    },
+    "heading": { "type": "Grid", "columns": "*,Auto", "spacing": 6, "children": ["activity", "tunnel"] },
+    "activity": {
+      "type": "Text", "column": 0, "style": "bodyStrong", "verticalAlignment": "center",
+      "text": "${$computed.activity}"
+    },
+    "tunnel": {
+      "type": "Badge", "column": 1, "variant": "pill",
+      "tone": "${$computed.tone}", "text": "${$computed.tunnel}"
+    },
+    "network": { "type": "Text", "style": "mono", "text": "${$computed.network}" },
+    "load": { "type": "Text", "color": "secondary", "text": "${$computed.load}" },
+    "divider": { "type": "Divider" },
+    "draft": { "type": "Input", "bind": "state.draft", "placeholder": "输入要交给 AI 的任务…" },
+    "dispatch": { "type": "Grid", "columns": "*,*", "spacing": 8, "children": ["codex", "antigravity"] },
+    "codex": {
+      "type": "Button", "column": 0, "text": "发给 Codex", "variant": "accent",
+      "horizontalAlignment": "stretch", "onClick": { "type": "script.run", "fn": "sendCodex" }
+    },
+    "antigravity": {
+      "type": "Button", "column": 1, "text": "发给 Antigravity",
+      "horizontalAlignment": "stretch", "onClick": { "type": "script.run", "fn": "sendAntigravity" }
+    },
+    "result": { "type": "Text", "text": "${$computed.result}", "style": "caption", "maxLines": 2 },
+    "links": { "type": "Grid", "columns": "*,*", "spacing": 8, "children": ["refresh", "open"] },
+    "refresh": {
+      "type": "Button", "column": 0, "text": "刷新状态", "horizontalAlignment": "stretch",
+      "onClick": { "type": "source.refresh", "targetId": "overview" }
+    },
+    "open": {
+      "type": "Button", "column": 1, "text": "打开未定义", "horizontalAlignment": "stretch",
+      "onClick": { "type": "url.open", "url": "http://127.0.0.1:4318/" }
+    }
+  }
+}

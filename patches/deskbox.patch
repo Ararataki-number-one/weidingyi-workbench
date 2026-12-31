@@ -1,0 +1,12 @@
+diff --git a/src/DeskBox/App.Tray.cs b/src/DeskBox/App.Tray.cs
+index f570360..2432088 100644
+--- a/src/DeskBox/App.Tray.cs
++++ b/src/DeskBox/App.Tray.cs
+@@ -37,6 +37,7 @@ public partial class App
+     // Reads the Core slice, not the AppSettings facade: the facade-access
+     // ratchet forbids new passthrough reads (SettingsSliceOwnershipContract).
+     private bool IsTrayIconHiddenByUserSetting() =>
++        string.Equals(Environment.GetEnvironmentVariable("WEIDINGYI_MANAGED"), "1", StringComparison.Ordinal) ||
+         SettingsService.Settings.Core.TrayIconStyle == TrayIconStyleHidden;
+ 
+     private void CreateTrayIcon()

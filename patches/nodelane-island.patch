@@ -1,0 +1,29 @@
+diff --git a/crates/island-script/src/supervisor.rs b/crates/island-script/src/supervisor.rs
+index 6a9df3d..47b1423 100644
+--- a/crates/island-script/src/supervisor.rs
++++ b/crates/island-script/src/supervisor.rs
+@@ -45,7 +45,9 @@ impl RuntimePaths {
+         let local = app_dir("LOCALAPPDATA")?;
+         Ok(Self {
+             config_dir: app_dir("APPDATA")?,
+-            development: None,
++            development: std::env::var_os("WEIDINGYI_BUNDLED_PLUGINS")
++                .map(PathBuf::from)
++                .filter(|dir| dir.is_dir()),
+             state_dir: local.join("state"),
+             shadow_root: local.join("shadow"),
+         })
+diff --git a/crates/island-win/src/notification_icon/shell.rs b/crates/island-win/src/notification_icon/shell.rs
+index 165663d..cfd83a1 100644
+--- a/crates/island-win/src/notification_icon/shell.rs
++++ b/crates/island-win/src/notification_icon/shell.rs
+@@ -88,6 +88,9 @@ impl ShellIcon {
+     }
+ 
+     pub(super) fn install(&self) {
++        if std::env::var_os("WEIDINGYI_MANAGED").as_deref() == Some(std::ffi::OsStr::new("1")) {
++            return;
++        }
+         // SAFETY: All handles and the initialized inline tooltip remain live.
+         // A duplicate TaskbarCreated (e.g. a DPI change) may find the old entry.
+         unsafe {

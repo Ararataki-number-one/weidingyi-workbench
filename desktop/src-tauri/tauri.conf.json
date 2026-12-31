@@ -17,6 +17,8 @@
     ],
     "resources": {
       "../LICENSE": "LICENSE",
+      "engines/": "engines/",
+      "../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
       "../../server/": "server/",
       "../../web/": "web/",
       "../../package.json": "package.json",

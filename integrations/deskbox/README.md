@@ -1,16 +1,18 @@
-# SymHub widget for DeskBox
+# 未定义 · AI 工作台小组件
 
-Use a current [DeskBox](https://github.com/Tianyu199509/DeskBox#readme) build with Widget Studio and QuickJS. Its [widget contracts](https://github.com/Tianyu199509/DeskBox/blob/main/src/DeskBox/Assets/CustomWidgets/capability-registry.json) put network I/O in the host. The manifest schedules a local Island summary every 15 seconds and an overview every 30 seconds. The offline script formats responses and dispatches a new AI task only when you choose a **Send** button.
+在 DeskBox 1.6+ 的 Widget Studio 中导入 `engines/deskbox/weidingyi-workbench.dbxwidget`，允许脚本运行和本地网络访问（LocalNetwork），然后添加到桌面。无需开启命令执行权限。
 
-1. Start SymHub, then check [the summary](http://127.0.0.1:4318/api/island/summary) and [the overview](http://127.0.0.1:4318/api/overview) on the same PC.
-2. In PowerShell, from the repository root, package the two files together. Choose a new output name if the package already exists.
+DeskBox 每 15 秒读取一次[本机概览](http://127.0.0.1:4318/api/overview)，也可点「刷新状态」。胶囊显示活跃 AI、运行任务和隧道状态，展开后可查看上下行速率及 CPU / RAM 占用。「打开未定义」会打开本机工作台。
 
-   ```powershell
-   Add-Type -AssemblyName System.IO.Compression.FileSystem
-   [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path .\integrations\deskbox\symhub-widget).Path, (Join-Path $PWD 'symhub.dbxwidget'))
-   ```
+输入任务后，点击「发给 Codex」或「发给 Antigravity」会立即向本机 `/api/ai/send` 提交。请先在工作台配置目标服务。若未确认提交结果，请检查任务列表，避免重复发送。DeskBox 可能保存输入草稿和数据源缓存，请避免输入敏感信息。
 
-3. In DeskBox import the `.dbxwidget` package, inspect the preview, allow script execution and **LocalNetwork**, and add the widget to the desktop. Leave command execution disabled. The widget uses the Hub's loopback trust. No pairing token is needed.
-4. Use **Refresh** to poll on demand. **Workbench** opens the root page once the Wave B frontend is available. To dispatch a task, enter a prompt and choose a provider. This sends the prompt immediately. Codex uses the Hub's configured workspace. Antigravity requires the live bridge.
+## 从源码打包
 
-DeskBox may retain local drafts and cached network responses, including preview text. Avoid sensitive prompts. If the Hub port changes, update both files, keep the loopback address, and repackage.
+在仓库根目录用 PowerShell 执行。压缩包根目录应直接包含 `manifest.json` 和 `logic.js`。
+
+```powershell
+node --check integrations/deskbox/weidingyi-workbench/logic.js
+Get-Content integrations/deskbox/weidingyi-workbench/manifest.json -Raw -Encoding utf8 | ConvertFrom-Json
+Compress-Archive -Path integrations/deskbox/weidingyi-workbench/* -DestinationPath weidingyi-workbench.zip
+Rename-Item weidingyi-workbench.zip weidingyi-workbench.dbxwidget
+```

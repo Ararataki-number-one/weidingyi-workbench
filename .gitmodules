@@ -1,0 +1,6 @@
+[submodule "upstream/nodelane-island"]
+	path = upstream/nodelane-island
+	url = https://github.com/Wy2926/nodelane-island.git
+[submodule "upstream/deskbox"]
+	path = upstream/deskbox
+	url = https://github.com/Tianyu199509/DeskBox.git

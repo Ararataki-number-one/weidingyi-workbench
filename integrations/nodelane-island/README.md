@@ -1,16 +1,14 @@
-# SymHub for NodeLane Island
+# 未定义 · NodeLane Island 插件
 
-Start SymHub on this PC and check [the summary](http://127.0.0.1:4318/api/island/summary). The plugin uses the [NodeLane HTTP API](https://github.com/Wy2926/nodelane-island/blob/main/docs/plugin-api/http.md) in host 0.4.2 or newer. Every two seconds it requests that address directly, without a proxy, redirect, or pairing token. It shows active sessions and download speed. Expand it for running jobs, both network directions, CPU, RAM and **Open Workbench**. The button opens the local root URL in the default browser once Wave B supplies the page.
+桌面版将 `weidingyi_island.lua` 放在 `engines/island/bundled-plugins/`，由工作台启动的 Island 加载。在 Island 偏好设置中选择「未定义」即可预览当前卡片。
 
-## Install
+插件使用 Plugin API v1 和 LuaJIT 2.1，最低宿主版本为 0.4.2。每 2 秒直连[本地摘要](http://127.0.0.1:4318/api/island/summary)，请求超时为 1500 毫秒，不使用代理或重定向。胶囊显示活跃会话数与下载速度，展开可查看两种 AI 的会话数、任务、上下行速率和 CPU / RAM 占用。
 
-For a release host, use the official [packaging guide](https://github.com/Wy2926/nodelane-island-plugin/blob/main/docs/guide/publish.md) to obtain or build `island-cli.exe`. With the CLI on PATH, run the following from the repository root in PowerShell. The CLI uses a local signing identity and can create it in Windows Credential Manager.
+出现「未定义 · 离线」时，先确认本机服务已启动并能访问摘要。恢复连接后会自动刷新。按钮仅打开[本机工作台](http://127.0.0.1:4318/)。插件不会显示剪贴板或会话预览正文。
+
+独立安装时，在仓库根目录用上游 CLI 打包并验签，然后将生成的文件拖入 Island。
 
 ```powershell
-island-cli.exe pack .\integrations\nodelane-island\symhub_island.lua --output .\symhub-island.island
-island-cli.exe verify .\symhub-island.island
+island-cli.exe pack .\integrations\nodelane-island\weidingyi_island.lua --output .\weidingyi-island.island
+island-cli.exe verify .\weidingyi-island.island
 ```
-
-After both checks succeed, drag the verified package onto the Island and approve import. No store upload is needed. For a Debug or dev-tools host, exit the running instance from the tray and run `island.exe --dev-plugins .\integrations\nodelane-island` directly instead.
-
-If the badge says **Hub offline**, check the summary link and reload the plugin. If you changed the Hub port, update the `hub` constant and rebuild. Keep the loopback address. The plugin uses LuaJIT FFI only to open this fixed URL. It never sends a prompt or displays a clipboard preview.

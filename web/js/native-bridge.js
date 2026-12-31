@@ -24,21 +24,17 @@ export function subscribe(fn) {
     .then((data) => dispatch({ name: 'layout', data }))
     .catch(fail);
 }
-function save(patch, keepalive = false) {
-  return navigator.locks.request('weidingyi.layout', async () => {
-    const current = await api('state/desktop');
-    const next = await invoke('merge_layout', { current, patch });
-    await api('state/desktop', 'PUT', next, { keepalive });
-    channel.postMessage({ name: 'layout', data: next });
-    return next;
-  });
+async function save(patch) {
+  // Rust owns the write after IPC dispatch, including during page unload.
+  const next = await invoke('save_desktop', { patch });
+  channel.postMessage({ name: 'layout', data: next });
+  return next;
 }
-export function saveWeb(value, leaving) {
+export function saveWeb(value) {
   return save(
     Object.fromEntries(
       Object.entries(value).filter(([key]) => !key.startsWith('native')),
     ),
-    leaving,
   );
 }
 export async function saveNative(patch) {
@@ -67,34 +63,16 @@ export function connect(navigate) {
   listen('native-route', async ({ route, cwd, action }) => {
     const checkUpdate = action === 'check-update';
     const view = checkUpdate ? 'settings' : route.slice(1) || 'overview';
-    await navigate({ view, cwd });
+    await navigate({ view, cwd, target: checkUpdate ? 'app-update' : undefined });
     if (checkUpdate) $('#btn-check-update')?.click();
     if (view === 'desktop') $('#view [data-act="add"]')?.click();
   }).catch(fail);
-  listen('native-result', (target) => navigate(
-    ['codex', 'antigravity'].includes(target.provider)
-      ? {view:'ai', provider:target.provider, id:target.id}
-      : {view:'desktop', target},
-  )).catch(fail);
-  listen('native-widget', (kind) => toggleKind(kind).catch(fail)).catch(fail);
-  listen('native-status', status).catch(fail);
+  listen('native-error', fail).catch(fail);
+  listen('native-status', refreshStatus).catch(fail);
+  window.addEventListener('focus', refreshStatus);
 }
 
-const kinds = {folder:'文件夹', notes:'随记', todo:'待办', music:'音乐', weather:'天气'};
 export const materials = {mica:'云母深色', acrylic:'亚克力通透', theme:'跟随工作台主题'};
-function active(layout, kind) {
-  return layout.nativeKinds?.[kind] ?? (kind === 'folder' ||
-    (['notes','todo'].includes(kind) && layout.nativeWidgets !== false));
-}
-async function toggleKind(kind, enabled) {
-  if (!Object.hasOwn(kinds, kind)) return;
-  const layout = await api('state/desktop') || {};
-  const on = enabled ?? !active(layout, kind);
-  await saveNative({nativeKinds:{[kind]:on}});
-  if (on && !(await invoke('desktop_status')).boxes) await invoke('toggle_deskboxes');
-  await invoke('sync_deskboxes');
-  await status();
-}
 export function followMaterial() {
   const scheme = matchMedia('(prefers-color-scheme: dark)');
   let last;
@@ -112,62 +90,108 @@ export function followMaterial() {
   scheme.onchange = apply;
   subscribe(name => { if (name === 'layout') apply(); });
 }
-async function status() {
+let revision = 0;
+function refreshStatus() {
   const card = $('#native-controls');
-  if (!card) return;
-  const s = await invoke('desktop_status');
-  const layout = await api('state/desktop') || {};
-  for (const el of card.querySelectorAll('input[type=checkbox][name]'))
-    el.checked = Object.hasOwn(kinds, el.name) ? active(layout, el.name) : s[el.name];
-  const folders = (await api('deskbox/boxes')).boxes;
-  $('.mappings', card).innerHTML = folders.map(({name,id},i)=>{
-    const pref = layout.nativeBoxes?.[id];
-    const enabled = pref?.enabled ?? (i===0 || !!pref || !['scratch','documents'].includes(id));
-    return `<label class="row">${esc(name)}<input type="checkbox" data-folder="${esc(id)}" ${enabled?'checked':''}></label>`;
-  }).join('') || '<button type="button" data-add>添加文件夹</button>';
-  $('select',card).value = layout.nativeMaterial || 'mica';
-  $('input[name=city]', card).value = layout.nativeCity || '';
-  $('small', card).textContent = s.unavailable?.length
-    ? '未能注册快捷键 ' + s.unavailable.join('、')
-    : 'Alt+D 聚焦搜索　Alt+I 灵动岛　Alt+Space 主工作台';
+  if (card) status(card).catch(fail);
 }
+
+async function status(card) {
+  const ticket = ++revision;
+  const s = await invoke('desktop_status');
+  if (ticket !== revision || !card.isConnected) return;
+  for (const name of ['island', 'deskbox']) {
+    const section = $(`[data-engine="${name}"]`, card);
+    const installed = s[name + 'Installed'];
+    const running = name === 'island' ? s.island : s.boxes;
+    const label = $('[role="status"]', section);
+    label.textContent = running ? '● 运行中' : installed ? '○ 已停止' : '未安装';
+    label.style.color = running ? 'var(--accent)' : 'var(--sub)';
+    const toggle = $('input', section);
+    toggle.checked = running;
+    toggle.disabled = !running && !installed;
+    for (const button of section.querySelectorAll('button')) {
+      button.disabled = !installed ||
+        (button.dataset.command === 'install_deskbox_widget' && !s.widgetPackaged);
+    }
+  }
+  $('[data-missing-widget]', card).hidden = s.widgetPackaged;
+  const auto = $('input[name="auto"]', card);
+  auto.checked = s.auto;
+  auto.disabled = false;
+}
+
 export function controls(main) {
-  if (state.view !== 'settings' || !$('.appearances', main) || $('#native-controls')) return;
+  if (state.view !== 'settings' || !$('.appearances', main) || $('#native-controls', main)) return;
   const card = document.createElement('section');
   card.id = 'native-controls';
   card.className = 'bento stack';
-  card.innerHTML = '<h2>原生桌面</h2><small></small>' +
-    Object.entries({island:'屏幕顶部灵动岛', boxes:'全部桌面盒子', ...kinds, auto:'Windows 开机静默自启'})
-    .map(([k,label])=>`<label class="row">${label}<input type="checkbox" role="switch" name="${k}"></label>`).join('') +
-    '<details><summary>选择桌面文件夹</summary><div class="mappings"></div></details>' +
-    '<label class="row">桌面材质<select name="material">' +
-    Object.entries(materials).map(([k,v])=>`<option value="${k}">${v}</option>`).join('') +
-    '</select></label><label class="row">天气城市<input name="city" maxlength="100" placeholder="北京"></label>' +
-    '<button type="button" class="action">刷新桌面盒子</button>';
+  card.setAttribute('aria-labelledby', 'native-title');
+  card.innerHTML = `
+    <div class="row wrap"><h2 id="native-title">原生三合一引擎总控</h2>
+      <small><kbd>Alt + Space</kbd> 唤起或隐藏工作台</small>
+    </div>
+    <div class="stack" data-engine="island">
+      <label class="row wrap">
+        <strong>NodeLane Island 原生灵动岛</strong>
+        <span class="tools"><small role="status">检测中…</small>
+          <input type="checkbox" role="switch" name="island" disabled>
+        </span>
+      </label>
+      <div class="tools wrap">
+        <button type="button" class="primary" data-command="open_island_preferences" disabled>打开插件商店与偏好设置</button>
+      </div>
+    </div>
+    <div class="stack" data-engine="deskbox" style="border-top:1px solid var(--line);padding-top:14px">
+      <label class="row wrap">
+        <strong>DeskBox 原生 WinUI 3 桌面引擎</strong>
+        <span class="tools"><small role="status">检测中…</small>
+          <input type="checkbox" role="switch" name="deskbox" disabled>
+        </span>
+      </label>
+      <div class="tools wrap">
+        <button type="button" class="action" data-command="toggle_deskboxes" disabled>显隐桌面盒</button>
+        <button type="button" class="action" data-command="new_deskbox_folder" disabled>新建文件夹盒</button>
+        <button type="button" class="action" data-command="open_deskbox_settings" disabled>打开 DeskBox 设置</button>
+        <button type="button" class="action" data-command="install_deskbox_widget" disabled>安装未定义 AI 小组件</button>
+      </div>
+      <small data-missing-widget hidden>当前安装包未包含「未定义 AI」小组件。</small>
+    </div>
+    <label class="row" style="border-top:1px solid var(--line);padding-top:14px">
+      <span><strong>开机静默自启</strong><br>
+        <small>登录 Windows 后，未定义会在后台启动 Hub 和已开启的原生引擎。</small>
+      </span>
+      <input type="checkbox" name="auto" disabled>
+    </label>`;
   main.prepend(card);
-  card.onchange = async ({target:t}) => {
-    t.disabled = true;
+
+  async function execute(command, args) {
+    if (card.inert) return;
+    card.inert = true;
+    card.setAttribute('aria-busy', 'true');
     try {
-      if (t.dataset.folder) {
-        const id = t.dataset.folder;
-        const layout = await api('state/desktop');
-        await saveNative({nativeBoxes:{[id]:{...layout.nativeBoxes?.[id],enabled:t.checked}}});
-        if (t.checked) await toggleKind('folder',true);
-        else await invoke('sync_deskboxes');
-      }
-      else if (t.name === 'material') await saveNative({nativeMaterial:t.value});
-      else if (t.name === 'city') await saveNative({nativeCity:t.value.trim()});
-      else if (Object.hasOwn(kinds, t.name)) await toggleKind(t.name, t.checked);
-      else await invoke({island:'toggle_island',boxes:'toggle_deskboxes',auto:'set_autostart'}[t.name],
-        t.name === 'auto' ? {enabled:t.checked} : {});
-    } catch(e) { fail(e); }
-    finally { t.disabled = false; await status(); }
+      await invoke(command, args);
+    } catch (err) {
+      fail(err);
+    } finally {
+      await status(card).catch(fail);
+      card.inert = false;
+      card.removeAttribute('aria-busy');
+    }
+  }
+  card.onchange = ({ target }) => {
+    const commands = {
+      island: 'toggle_island',
+      deskbox: 'set_deskbox_running',
+      auto: 'set_autostart',
+    };
+    execute(commands[target.name], target.name === 'island' ? {} : { enabled: target.checked });
   };
-  $('.mappings',card).onclick = e=>{
-    if (e.target.hasAttribute('data-add')) invoke('open_main_route',{route:'#desktop'}).catch(fail);
+  card.onclick = ({ target }) => {
+    const button = target.closest('button[data-command]');
+    if (button) execute(button.dataset.command);
   };
-  $('button.action',card).onclick = () => invoke('sync_deskboxes').then(()=>toast('桌面盒子已刷新')).catch(fail);
-  status().catch(fail);
+  refreshStatus();
 }
 
 // Request only visible shell icons, in bounded batches.

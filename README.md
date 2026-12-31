@@ -1,43 +1,31 @@
-# 未定义 · 个人 AI 工作台 (Weidingyi Workbench)
+# 未定义 · 个人 AI 工作台 v0.4.0
 
-本地优先（Local-First）、零 Fork 伴生融合的个人 AI 工作台与跨端远控系统：
+「未定义」在本机聚合 Codex 与 Antigravity 会话、任务和系统指标，也支持 Android 扫码配对、远程操作和可选的 Cloudflare Tunnel。
 
-- **Windows 原生桌面融合（方案 A 零 Fork 伴生）**：
-  - 官方原版 **[NodeLane Island](https://github.com/Wy2926/nodelane-island)** 屏幕顶部灵动岛 + 原生 Lua 桥接插件（`integrations/nodelane-island/symhub_island.lua`）
-  - 官方原版 **[DeskBox](https://github.com/Tianyu199509/DeskBox)** Win11 真实文件夹整理框与桌面小组件 + 自定义 `.dbxwidget` 控制台（`integrations/deskbox/symhub-widget/`）
-- **双引擎 AI 会话聚合与远程指令**：
-  - 实时读取本地 **Codex CLI** 与 **Antigravity** 全部历史会话、Token 统计与工具调用记录
-  - 手机端远程发消息、自动上下文续聊、SSE 实时流式输出与 SQLite FTS5 全局记忆检索
-- **真·远程控屏与硬件遥测**：
-  - 零二次登录实时交互触屏控屏（左键/双击/右键/滚轮/快捷键/中文直输）
-  - 官方 **[MeshCentral](https://github.com/Ylianst/MeshCentral)** HTTP + WebSocket 反向代理内嵌（完整远程桌面、文件传输、终端）
-  - 原生 Windows CPU / 内存 / 磁盘 / GPU / 网速 / 进程采集 + 可选 Glances REST API
-- **外网免 VPN 直连 & 上游更新雷达**：
-  - 内置 **Cloudflare Tunnel**（支持永久命名隧道与临时隧道），自动生成「外网 HTTPS + 局域网备用」二合一配对二维码，外部流量严格要求 Bearer Token / HttpOnly Cookie
-  - 内置 12 项开源上游版本雷达与 7 项适配器契约冒烟自检
-- **独立原生 Android 客户端（`dev.weidingyi.workbench`）**：
-  - 纯 Kotlin + Jetpack Compose，内置三套 SymHost 主题（原装极简浅色 / 曜石深色 / 暖砂创作者）、离线 CameraX + ZXing 扫码配对、局域网/外网自动故障转移、触屏控屏、MeshCentral 内嵌与前台 SSE 任务通知。
+## Windows 三合一桌面版
 
-## 快速开始（桌面端）
+Windows x64 需要 Node.js 24 或更高版本。选择 `weidingyi-desktop-setup.exe` 安装，或完整解压 `weidingyi-desktop-portable.zip` 后运行 `weidingyi.exe`。请保留同级的 `engines/`、`server/` 和 `web/`。
 
-环境要求：Windows 10/11 + Node.js `>= 24.0.0`（零外部 npm 依赖）。
+- Tauri 工作台管理本地服务和两个原生引擎。
+- [NodeLane Island](integrations/nodelane-island/README.md) 通过 LuaJIT 插件显示 AI 活动、网速和负载。
+- [DeskBox](integrations/deskbox/README.md) 提供 WinUI 3 桌面整理框。将随包的 QuickJS 小组件导入后，即可查看隧道状态和派发任务。
+
+在「设置 → 应用更新与版本管理」中点击「检查更新」。有新版本时，选择「下载并自动更新重启」，工作台会校验安装包的 SHA-256，再启动安装程序。两个引擎随桌面版一起交付。
+
+## 从源码构建
+
+在仓库根目录运行以下命令。仅调试本地服务时，运行 `npm start` 后打开 [工作台](http://127.0.0.1:4318/)。
 
 ```powershell
-# 启动本地工作台（默认监听 0.0.0.0:4318）
-npm start
-
-# 运行自动化测试
-npm test
-
-# 配置 Windows 登录静默自启
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-autostart.ps1
+git submodule update --init --recursive
+node desktop/integrate.mjs
+node --test
 ```
 
-## 原生桌面伴生插件
+完整构建可在 GitHub Actions 手动运行 [Windows 工作流](.github/workflows/build-windows.yml)。推送到 `main` 或推送 `v*` 标签也会触发构建。
 
-- **DeskBox**：打包 `integrations/deskbox/symhub-widget/` 为 `.dbxwidget` 后在 DeskBox Widget Studio 中导入。
-- **NodeLane Island**：参见 `integrations/nodelane-island/README.md` 打包并拖入灵动岛导入。
+1. 两个 Windows 2025 作业分别向锁定的子模块应用 [补丁](patches/)，用上游的 Rust 工具链和 .NET SDK 10.0.404 编译 Island 与 DeskBox Native AOT。
+2. 桌面作业把引擎与插件放入 `desktop/src-tauri/engines/{island,deskbox}/`，执行 JavaScript 检查、Node.js 和 Rust 测试，再用 Tauri 2 生成 NSIS 安装包和便携包。
+3. 从 `weidingyi-desktop-windows-x64` 下载两个文件。标签构建还会将它们上传到对应的 GitHub Release。Android 客户端由[独立工作流](.github/workflows/build-android.yml)构建。
 
-## Android 客户端构建
-
-源码位于 `android/`，推送至 GitHub 后由 `.github/workflows/build-android.yml` 自动构建并发布可安装 `.apk`。
+本项目采用 [GPL-3.0-only](LICENSE)。上游来源、固定提交、补丁说明和许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。

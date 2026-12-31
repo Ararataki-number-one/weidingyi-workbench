@@ -14,7 +14,9 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
@@ -79,7 +81,12 @@ fun PairingScreen(previous: ConnectionManager?) {
     }
     Page {
         Spacer(Modifier.height(24.dp))
-        Text("Undef", fontSize = 36.sp, fontWeight = FontWeight.Bold)
+        Image(
+            painter = painterResource(R.drawable.undef_wordmark),
+            contentDescription = "Undef",
+            modifier = Modifier.height(34.dp),
+            contentScale = ContentScale.Fit,
+        )
         Hint("个人工作台  /  连接电脑")
         Bento {
             Heading("与电脑配对")

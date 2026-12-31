@@ -121,7 +121,7 @@ function chrome() {
   const nav = Object.entries(views).map(([id, title]) =>
     `<button class="tab" data-view="${id}"><span>${title}</span></button>`).join('');
   shell.innerHTML = `<header class="nav" id="topbar"><div class="nav-in">
-    <div class="brand"><button class="brand-btn" data-view="overview">Undef</button>
+    <div class="brand"><button class="brand-btn" data-view="overview" aria-label="Undef"><img class="brand-wordmark" src="/wordmark.png" alt="Undef"></button>
     <span class="brand-sub" id="topPulse">正在同步系统状态…</span></div>
     <nav class="tabs" id="mainNav" aria-label="主视图">${nav}<span class="tab-ind" aria-hidden="true"></span></nav>
     <div class="nav-right"><button class="update-pill" data-act="open-update" hidden></button>
@@ -483,7 +483,7 @@ function login() {
   const el = $('#login');
   if (el.open) return;
   $('#modal').close();
-  el.innerHTML = `<form class="stack"><img width="52" src="/icon.svg" alt=""><h2>配对 Undef</h2><p>在电脑的「设置 → 手机配对」中扫码或复制配对码。</p>
+  el.innerHTML = `<form class="stack"><img width="56" height="56" src="/icon.png" alt="Undef" style="border-radius:14px"><h2>配对 Undef</h2><p>在电脑的「设置 → 手机配对」中扫码或复制配对码。</p>
     <input type="password" name="token" required autocomplete="off" placeholder="输入配对码"><span role="alert" class="bad"></span><button class="primary">连接工作台</button></form>`;
   el.oncancel = (e) => e.preventDefault();
   $('form', el).onsubmit = async (e) => {

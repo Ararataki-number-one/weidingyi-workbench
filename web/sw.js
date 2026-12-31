@@ -1,10 +1,12 @@
-const version = 'undef-shell-b7';
+const version = 'undef-shell-b8';
 const shell = [
   '/',
   '/index.html',
   '/desktop.html',
   '/island.html',
+  '/icon.png',
   '/icon.svg',
+  '/wordmark.png',
   '/manifest.webmanifest',
   '/css/tokens.css',
   '/css/app.css',

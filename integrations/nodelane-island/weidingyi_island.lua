@@ -2,7 +2,7 @@
 ==IslandPlugin==
 @id weidingyi-island
 @name Undef
-@version 0.4.0
+@version 0.4.1
 @api 1
 @min_host 0.4.2
 @description 查看 Codex 与 Antigravity 活跃会话、运行任务、网速与系统负载

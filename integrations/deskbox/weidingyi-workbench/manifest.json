@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "weidingyi.workbench",
   "name": "Undef · AI 工作台",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": "Undef",
   "description": "查看本机 AI、网络与隧道状态，直接向 Codex 或 Antigravity 发送任务。",
   "capabilities": ["http-and-rss-feeds", "script-sandbox", "interactive-http"],

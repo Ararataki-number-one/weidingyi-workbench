@@ -10,7 +10,7 @@
         <package android:name="com.netease.uu.remote"/>
         <package android:name="com.carriez.flutter_hbb"/>
     </queries>
-    <application android:label="Undef" android:icon="@mipmap/ic_launcher"
+    <application android:label="Undef" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="true" android:allowBackup="false">
         <provider

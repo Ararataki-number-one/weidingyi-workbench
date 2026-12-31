@@ -19,21 +19,41 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: false
           persist-credentials: false
 
-      - name: Patch Island and check LuaJIT
-        working-directory: upstream/nodelane-island
+      - name: Compute Island engine cache key
+        id: meta
         run: |
-          git apply --check ../../patches/nodelane-island.patch
+          $sha = (git rev-parse HEAD:upstream/nodelane-island).Trim()
+          if ($LASTEXITCODE -or !$sha) { throw 'Cannot read Island submodule SHA' }
+          "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Restore cached Island engine
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: engine-island
+          key: engine-island-win-x64-v1-${{ steps.meta.outputs.sha }}-${{ hashFiles('patches/nodelane-island.patch', 'integrations/nodelane-island/weidingyi_island.lua') }}
+
+      - name: Checkout Island submodule and apply patch
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git submodule update --init --recursive upstream/nodelane-island
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git apply ../../patches/nodelane-island.patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (!(Test-Path third_party/luajit/src/lua.h -PathType Leaf)) {
-            throw 'LuaJIT submodule is missing'
-          }
+          Push-Location upstream/nodelane-island
+          try {
+            git apply --check ../../patches/nodelane-island.patch
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            git apply ../../patches/nodelane-island.patch
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if (!(Test-Path third_party/luajit/src/lua.h -PathType Leaf)) {
+              throw 'LuaJIT submodule is missing'
+            }
+          } finally { Pop-Location }
 
       - name: Build unsigned Island with the pinned Rust toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
         working-directory: upstream/nodelane-island
         shell: powershell
         run: |
@@ -52,6 +72,7 @@ jobs:
           .\scripts\package.ps1 -Unsigned
 
       - name: Stage Island runtime and bundled plugin
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           $archive = @(Get-ChildItem upstream/nodelane-island/dist/*-UNSIGNED.zip -File)
           if ($archive.Count -ne 1) { throw 'Expected one unsigned Island archive' }
@@ -60,6 +81,9 @@ jobs:
           Copy-Item upstream/nodelane-island/LICENSE engine-island/LICENSE
           New-Item -ItemType Directory engine-island/bundled-plugins
           Copy-Item integrations/nodelane-island/weidingyi_island.lua engine-island/bundled-plugins/
+
+      - name: Verify staged Island engine
+        run: |
           foreach ($file in 'island.exe','island-preferences.exe','lua51.dll','bundled-plugins/weidingyi_island.lua','LICENSE','THIRD-PARTY-NOTICES.txt') {
             if (!(Test-Path "engine-island/$file" -PathType Leaf)) { throw "Missing Island file $file" }
           }
@@ -77,16 +101,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: true
+          submodules: false
           persist-credentials: false
+
+      - name: Compute DeskBox engine cache key
+        id: meta
+        run: |
+          $sha = (git rev-parse HEAD:upstream/deskbox).Trim()
+          if ($LASTEXITCODE -or !$sha) { throw 'Cannot read DeskBox submodule SHA' }
+          "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Restore cached DeskBox engine
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: engine-deskbox
+          key: engine-deskbox-win-x64-v1-${{ steps.meta.outputs.sha }}-${{ hashFiles('patches/deskbox.patch', 'integrations/deskbox/weidingyi-workbench/**') }}
+
       - uses: actions/setup-dotnet@v4
+        if: steps.cache.outputs.cache-hit != 'true'
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/deskbox-dotnet
         with:
           dotnet-version: '10.0.404'
 
       - name: Prepare short-path DeskBox build tree and commit tray patch
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
+          git submodule update --init upstream/deskbox
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $deskboxDir = Join-Path $env:RUNNER_TEMP 'db'
           if (Test-Path -LiteralPath $deskboxDir) { Remove-Item -LiteralPath $deskboxDir -Recurse -Force }
           git clone --no-hardlinks upstream/deskbox $deskboxDir
@@ -108,6 +151,7 @@ jobs:
           } finally { Pop-Location }
 
       - name: Publish DeskBox Native AOT
+        if: steps.cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $deskboxDir = Join-Path $env:RUNNER_TEMP 'db'
@@ -117,6 +161,7 @@ jobs:
           } finally { Pop-Location }
 
       - name: Stage DeskBox and package the QuickJS widget
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           $deskboxDir = Join-Path $env:RUNNER_TEMP 'db'
           $publish = Join-Path $deskboxDir '.artifacts/aot-retail/win-x64/publish'
@@ -133,6 +178,9 @@ jobs:
             }
           } finally { $zip.Dispose() }
           Move-Item widget.zip engine-deskbox/weidingyi-workbench.dbxwidget
+
+      - name: Verify staged DeskBox engine
+        run: |
           foreach ($file in 'DeskBox.exe','deskbox_native.dll','deskbox_qjs.dll','weidingyi-workbench.dbxwidget','LICENSE','LICENSING.md') {
             if (!(Test-Path "engine-deskbox/$file" -PathType Leaf)) { throw "Missing DeskBox file $file" }
           }

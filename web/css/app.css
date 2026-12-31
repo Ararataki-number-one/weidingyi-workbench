@@ -1278,7 +1278,7 @@ body[data-mode='desktop'].drawer #shade {
 
 .brand {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 12px;
   min-width: 0;
 }
@@ -1291,6 +1291,19 @@ body[data-mode='desktop'].drawer #shade {
   color: var(--ink);
   cursor: pointer;
   white-space: nowrap;
+}
+.brand-wordmark {
+  height: 20px;
+  width: auto;
+  display: block;
+}
+:root[data-theme='obsidianDark'] .brand-wordmark {
+  filter: brightness(1.48) saturate(1.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='system'] .brand-wordmark {
+    filter: brightness(1.48) saturate(1.08);
+  }
 }
 .brand-sub {
   font-size: 12px;

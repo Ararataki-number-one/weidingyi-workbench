@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from '../index.mjs';
 import { compareVersions, createUpdaterAdapter } from '../adapters/updater.mjs';
+import pkg from '../../package.json' with { type: 'json' };
 
 const repository = 'Ararataki-number-one/weidingyi-workbench';
 const content = Buffer.from('offline update fixture');
@@ -14,7 +15,7 @@ const digest = createHash('sha256').update(content).digest('hex');
 const names = ['weidingyi-desktop-setup.exe', 'weidingyi-desktop-portable.zip',
   'weidingyi-android-release.apk', 'weidingyi-android-debug.apk'];
 const directory = join(tmpdir(), 'WeidingyiUpdate');
-function release(tag = 'v0.4.0') {
+function release(tag = 'v' + pkg.version) {
   return {
     tag_name: tag, html_url: 'https://github.com/' + repository + '/releases/tag/' + tag,
     published_at: '2026-01-01T00:00:00Z', body: '发布说明',
@@ -71,11 +72,11 @@ test('Release cache shares metadata for ten minutes but compares each client sep
     return Response.json(release());
   } });
   const info = await checkUpdate();
-  assert.equal(info.currentVersion, '0.4.0');
+  assert.equal(info.currentVersion, pkg.version);
   assert.equal(info.hasUpdate, false);
   assert.equal(info.notes, '发布说明');
-  assert.equal(info.tag, 'v0.4.0');
-  assert.equal(info.latestVersion, '0.4.0');
+  assert.equal(info.tag, 'v' + pkg.version);
+  assert.equal(info.latestVersion, pkg.version);
   for (const [i, key] of ['windowsSetup', 'windowsPortable', 'androidRelease', 'androidDebug'].entries()) {
     const asset = info.assets[key];
     assert.equal(asset.name, names[i]);
@@ -86,7 +87,7 @@ test('Release cache shares metadata for ten minutes but compares each client sep
   t.mock.timers.tick(599999);
   const mobile = await checkUpdate({ clientVersion: '0.3.0' });
   assert.equal(mobile.currentVersion, '0.3.0');
-  assert.equal(mobile.hubVersion, '0.4.0');
+  assert.equal(mobile.hubVersion, pkg.version);
   assert.equal(mobile.hasUpdate, true);
   assert.equal(requests, 1);
   t.mock.timers.tick(1);
@@ -168,7 +169,7 @@ test('APK relay forwards streamed bytes and release headers, allowing only known
   assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="' + names[2] + '"');
   assert.equal(response.headers.get('Content-Length'), String(content.length));
   assert.equal(response.headers.get('X-Weidingyi-Sha256'), digest);
-  assert.equal(response.headers.get('X-Weidingyi-Version'), '0.4.0');
+  assert.equal(response.headers.get('X-Weidingyi-Version'), pkg.version);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), content);
 });
 

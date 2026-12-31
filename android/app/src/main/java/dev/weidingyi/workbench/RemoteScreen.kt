@@ -1,6 +1,12 @@
 package dev.weidingyi.workbench
 
 import android.app.Activity
+import android.os.SystemClock
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.layout.onSizeChanged
+import kotlinx.coroutines.channels.Channel
+import kotlin.math.roundToInt
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
 import android.webkit.*
@@ -53,7 +59,10 @@ fun TouchScreen() {
     val owner = LocalLifecycleOwner.current
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
     var paused by remember { mutableStateOf(false) }
-    var seconds by remember { mutableIntStateOf(2) }
+    var speed by remember { mutableIntStateOf(1) }
+    var latency by remember { mutableLongStateOf(0L) }
+    var pad by remember { mutableStateOf(false) }
+    var keys by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
     var move by remember { mutableStateOf(false) }
@@ -72,104 +81,235 @@ fun TouchScreen() {
             a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
-    LaunchedEffect(paused, seconds, owner) {
+    LaunchedEffect(paused, speed, owner) {
         if (!paused)
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (isActive) {
+                    val start = SystemClock.elapsedRealtime()
                     try {
                         val bytes = h.bytes("remote/screenshot?t=${System.currentTimeMillis()}")
                         image =
                             withContext(Dispatchers.Default) {
                                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size).asImageBitmap()
                             }
+                        latency = SystemClock.elapsedRealtime() - start
                         failed = false
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
                         failed = true
                     }
-                    delay(seconds * 1000L)
+                    val period = if (failed) 2000L else listOf(400L, 1000L, 2000L)[speed]
+                    delay((period - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(1L))
                 }
             }
     }
+    // Drain input in order. Merge adjacent motion while waiting for the network.
+    val queue = remember { ArrayDeque<Obj>() }
+    val wake = remember { Channel<Unit>(Channel.CONFLATED) }
     fun send(body: Obj) {
-        c.launchTask(scope) { h.api("remote/input", body) }
+        if (queue.size >= 64) {
+            c.tip("输入积压，请检查连接")
+            return
+        }
+        queue.addLast(body)
+        wake.trySend(Unit)
     }
+    fun relative(delta: Offset) {
+        val previous = queue.lastOrNull()?.takeIf { it.s("type") == "move_rel" }
+        if (previous != null) queue.removeLast()
+        send(obj("type" to "move_rel",
+            "dx" to (delta.x + (previous?.number("dx") ?: 0.0)),
+            "dy" to (delta.y + (previous?.number("dy") ?: 0.0))))
+    }
+    LaunchedEffect(h) {
+        var nextMove = 0L
+        var remainder = Offset.Zero
+        for (signal in wake) {
+            while (queue.isNotEmpty()) {
+                val moving = queue.first().s("type") == "move_rel"
+                if (moving) delay((nextMove - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                var body = queue.removeFirst()
+                if (moving) {
+                    val shift = remainder + Offset(body.number("dx").toFloat(), body.number("dy").toFloat())
+                    val dx = shift.x.roundToInt()
+                    val dy = shift.y.roundToInt()
+                    remainder = shift - Offset(dx.toFloat(), dy.toFloat())
+                    if (dx == 0 && dy == 0) continue
+                    body = obj("type" to "move_rel", "dx" to dx, "dy" to dy)
+                    nextMove = SystemClock.elapsedRealtime() + 45L
+                }
+                try {
+                    h.api("remote/input", body)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    queue.clear()
+                    c.tip("远程输入失败")
+                }
+            }
+        }
+    }
+
     @Composable
     fun Frame() {
         val frame = image
-        if (frame == null) Hint(if (failed) "画面获取失败，正在重试" else "等待电脑画面…")
-        else
-            Image(
-                frame,
-                "电脑桌面",
-                Modifier.aspectRatio(frame.width.toFloat() / frame.height).pointerInput(
-                    frame.width,
-                    frame.height,
-                    move,
-                    failed,
-                ) {
-                    fun click(type: String, pos: Offset) {
-                        if (failed) return
-                        val (x, y) = normalize(pos.x, pos.y, size.width, size.height)
-                        send(obj("type" to type, "x" to x, "y" to y))
+        if (frame == null) {
+            Hint(if (failed) "画面获取失败，正在重试" else "等待电脑画面…")
+            return
+        }
+        var scale by remember(frame.width, frame.height) { mutableFloatStateOf(1f) }
+        var pan by remember(frame.width, frame.height) { mutableStateOf(Offset.Zero) }
+        Box(Modifier.aspectRatio(frame.width.toFloat() / frame.height)
+            .clipToBounds()
+            .onSizeChanged { scale = 1f; pan = Offset.Zero }
+            .pointerInput(frame.width, frame.height, pad, move, failed) {
+                if (failed) return@pointerInput
+                var pending: Job? = null
+                var lastTap = Offset.Zero
+                try {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        var transformed = false
+                        var dragged = false
+                        var multi = false
+                        do {
+                            val event = awaitPointerEvent()
+                            val first = event.changes.first()
+                            val fingers = event.changes.count { it.pressed }
+                            if (fingers > 1) multi = true
+                            if ((first.position - down.position).getDistance() > viewConfiguration.touchSlop)
+                                dragged = true
+                            if (multi || (dragged && (pad || scale > 1f))) {
+                                val delta = if (!transformed && !multi) first.position - down.position
+                                    else event.calculatePan()
+                                if (pad && !multi) {
+                                    if (delta != Offset.Zero) relative(delta)
+                                } else if (fingers > 0 && (!multi || fingers > 1)) {
+                                    val center = Offset(size.width / 2f, size.height / 2f)
+                                    val focus = event.calculateCentroid(useCurrent = false)
+                                    if (focus.isSpecified) {
+                                        val next = (scale * event.calculateZoom()).coerceIn(1f, 4f)
+                                        val shifted = pan + delta + (focus - center - pan) * (1f - next / scale)
+                                        val limit = center * (next - 1f)
+                                        pan = Offset(shifted.x.coerceIn(-limit.x, limit.x),
+                                            shifted.y.coerceIn(-limit.y, limit.y))
+                                        scale = next
+                                    }
+                                }
+                                transformed = true
+                                event.changes.forEach { it.consume() }
+                            } else if (event.changes.any { it.isConsumed }) break
+                            if (fingers == 0 && !transformed && !dragged) {
+                                first.consume()
+                                val pos = first.position
+                                val (x, y) = normalizeZoomed(pos.x, pos.y, size.width, size.height, scale, pan.x, pan.y)
+                                fun click(type: String) {
+                                    send(obj("type" to type, "x" to x.takeUnless { pad }, "y" to y.takeUnless { pad }))
+                                }
+                                when {
+                                    first.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ->
+                                        click("right_click")
+                                    pending?.isActive == true && (pos - lastTap).getDistance() < viewConfiguration.touchSlop * 3 -> {
+                                        pending?.cancel()
+                                        click("double_click")
+                                    }
+                                    else -> {
+                                        lastTap = pos
+                                        val timeout = viewConfiguration.doubleTapTimeoutMillis
+                                        pending = scope.launch {
+                                            delay(timeout)
+                                            click(if (move && !pad) "move" else "click")
+                                        }
+                                    }
+                                }
+                            }
+                        } while (fingers > 0)
                     }
-                    detectTapGestures(
-                        onTap = { click(if (move) "move" else "click", it) },
-                        onDoubleTap = { click("double_click", it) },
-                        onLongPress = { click("right_click", it) },
-                    )
-                },
-                contentScale = ContentScale.FillBounds,
-            )
+                } finally { pending?.cancel() }
+            }) {
+            Image(frame, "电脑桌面", Modifier.matchParentSize().graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = pan.x
+                translationY = pan.y
+            }, contentScale = ContentScale.FillBounds)
+            Text(when {
+                failed -> "已断开"
+                paused -> "暂停"
+                else -> "$latency ms"
+            }, Modifier.align(Alignment.TopEnd).padding(6.dp)
+                .background(Color.Black.copy(alpha = .68f), CircleShape).padding(9.dp, 4.dp),
+                color = Color.White, fontSize = 12.sp)
+        }
     }
-    if (n.full)
-        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            Frame()
-            TextButton(
-                { n.full = false },
-                Modifier.align(Alignment.TopEnd)
-                    .background(Color.Black.copy(alpha = .55f), CircleShape),
-            ) {
-                Text("退出", color = Color.White)
+    @Composable
+    fun MouseButtons() {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("左键", "双击", "右键", "滚轮↑", "滚轮↓").forEachIndexed { i, label ->
+                FilledTonalButton({
+                    if (i < 3) send(obj("type" to listOf("click", "double_click", "right_click")[i]))
+                    else send(obj("type" to "scroll", "delta" to if (i == 3) 120 else -120))
+                }, Modifier.weight(1f).heightIn(min = 52.dp), contentPadding = PaddingValues(2.dp)) {
+                    Text(label, fontSize = 14.sp)
+                }
             }
         }
-    else
-        Page {
-            Frame()
-            if (failed) Text("画面已失效", color = p.bad)
-            Hint("轻点单击 · 双击打开 · 长按右键")
-            Strip {
-                Button({ paused = !paused }) { Text(if (paused) "继续" else "暂停") }
-                (1..3).forEach { FilterChip(seconds == it, { seconds = it }, { Text("${it}s") }) }
-                OutlinedButton({ n.full = true }) { Text("横屏全屏") }
+    }
+    if (n.full) {
+        Column(Modifier.fillMaxSize().background(Color.Black)) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Frame()
+                TextButton({ n.full = false }, Modifier.align(Alignment.TopStart)
+                    .background(Color.Black.copy(alpha = .55f), CircleShape)) { Text("退出", color = Color.White) }
             }
-            Strip {
-                FilterChip(move, { move = !move }, { Text("移动指针") })
-                listOf(120, -120).forEach { d ->
-                    OutlinedButton({ send(obj("type" to "scroll", "delta" to d)) }) {
-                        Text(if (d > 0) "向上滚动" else "向下滚动")
+            if (pad) MouseButtons()
+        }
+    } else Page {
+        Segments(listOf("直接触屏", "虚拟触控板"), if (pad) 1 else 0) { pad = it == 1 }
+        Frame()
+        if (failed) Text("画面已失效", color = p.bad)
+        if (pad) MouseButtons()
+        Hint(if (pad) "滑动画面移动指针 · 双指缩放和平移" else "轻点单击 · 双击打开 · 长按右键 · 双指缩放，放大后可拖动")
+        Segments(listOf("极速 0.4s", "流畅 1s", "省流 2s"), speed) { speed = it }
+        Strip {
+            Button({ paused = !paused }) { Text(if (paused) "继续" else "暂停") }
+            OutlinedButton({ n.full = true }) { Text("横屏全屏") }
+            FilterChip(keys, { keys = !keys }, { Text(if (keys) "收起快捷键" else "快捷键") })
+        }
+        if (!pad) Strip {
+            FilterChip(move, { move = !move }, { Text("移动指针") })
+            listOf(120, -120).forEach { d ->
+                OutlinedButton({ send(obj("type" to "scroll", "delta" to d)) }) {
+                    Text(if (d > 0) "向上滚动" else "向下滚动")
+                }
+            }
+        }
+        if (keys) {
+            val arrows = mapOf("↑" to "Up", "↓" to "Down", "←" to "Left", "→" to "Right")
+            listOf(listOf("Win", "Win+D", "Esc", "Enter", "Backspace"),
+                listOf("Alt+Tab", "Ctrl+C", "Ctrl+V", "Ctrl+Z", "Ctrl+S"), arrows.keys.toList()).forEach { group ->
+                Strip {
+                    group.forEach { key ->
+                        OutlinedButton({ send(obj("type" to "key", "key" to (arrows[key] ?: key))) }) { Text(key) }
                     }
                 }
             }
-            Strip {
-                listOf("Win", "Esc", "Enter", "Backspace", "Alt+Tab").forEach { key ->
-                    OutlinedButton({ send(obj("type" to "key", "key" to key)) }) { Text(key) }
-                }
-            }
-            Field("直接输入中文或其他文字", text, multi = true) { text = it }
-            Button(
-                {
-                    c.launchTask(scope) {
-                        h.api("remote/input", obj("type" to "text", "text" to text))
-                        text = ""
-                    }
-                },
-                enabled = text.isNotEmpty(),
-            ) {
-                Text("发送到电脑")
-            }
         }
+        Field("直接输入中文或其他文字", text, multi = true) { text = it }
+        Button(
+            {
+                c.launchTask(scope) {
+                    h.api("remote/input", obj("type" to "text", "text" to text))
+                    text = ""
+                }
+            },
+            enabled = text.isNotEmpty(),
+        ) {
+            Text("发送到电脑")
+        }
+    }
 }
 
 @Composable

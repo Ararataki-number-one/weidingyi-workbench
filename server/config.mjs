@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { validateSidecarUrl } from './adapters/remote.mjs';
 
 export const root = fileURLToPath(new URL('../', import.meta.url));
-export const defaultDataDir = join(root, 'data');
+export const defaultDataDir = process.env.SYMHUB_DATA_DIR || join(root, 'data');
 
 export function writeJson(file, value) {
   const tmp = file + '.' + randomUUID() + '.tmp';

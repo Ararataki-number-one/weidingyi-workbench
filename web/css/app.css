@@ -64,6 +64,7 @@ select,
 a {
   font: inherit;
   color: inherit;
+  max-width: 100%;
 }
 button,
 a,
@@ -84,11 +85,10 @@ a {
     background 0.16s,
     transform 0.16s,
     color 0.16s;
+  overflow-wrap: anywhere;
 }
 a,
-.link {
-  color: var(--accent);
-}
+.link,
 button:hover,
 a:hover {
   color: var(--accent);
@@ -111,7 +111,6 @@ select {
   border: 1px solid var(--line);
   border-radius: 11px;
   padding: 10px 12px;
-  max-width: 100%;
   width: 100%;
 }
 input[type='checkbox'] {
@@ -181,7 +180,9 @@ header {
 }
 .break,
 .item,
-.meta b {
+.meta b,
+#view,
+#inspection {
   overflow-wrap: anywhere;
 }
 .center {
@@ -445,9 +446,6 @@ header small {
   background: color-mix(in srgb, var(--card) 84%, transparent);
   border: 0.75px solid var(--line);
 }
-.session b {
-  color: var(--ink);
-}
 kbd {
   margin-left: auto;
   border: 1px solid var(--line);
@@ -481,6 +479,7 @@ kbd {
   border-radius: 12px;
 }
 .session b {
+  color: var(--ink);
   font-size: 14px;
   font-weight: 600;
 }
@@ -638,21 +637,18 @@ kbd {
   padding: 12px 15px;
   background: var(--raised);
   border-radius: 5px 16px 16px;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   text-align: left;
   line-height: 1.8;
 }
 .message:empty,
-#jobs:empty {
+#jobs:empty,
+.chips:empty {
   display: none;
 }
 .user .message {
   border-radius: 16px 5px 16px 16px;
   background: color-mix(in srgb, var(--accent) 11%, var(--card));
-}
-.message code {
-  background: var(--card);
 }
 details {
   font-size: 13px;
@@ -694,10 +690,9 @@ th {
   white-space: nowrap;
   border-bottom: 1px solid var(--line);
 }
-#shot img {
-  display: block;
-  width: 100%;
-  border-radius: 14px;
+#processes td:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 iframe {
   width: 100%;
@@ -762,7 +757,6 @@ dialog {
 dialog::backdrop,
 #shade {
   background: #11182747;
-  backdrop-filter: blur(6px);
 }
 #results {
   overflow: auto;
@@ -809,7 +803,8 @@ body.collapsed,
 body[data-mode='desktop'] {
   --right: 0px;
 }
-body.collapsed .inspector {
+body.collapsed .inspector,
+body[data-mode='desktop'] .inspector {
   display: none;
 }
 body[data-mode='desktop'] {
@@ -830,10 +825,225 @@ body[data-mode='desktop'] main {
 body[data-mode='island'] {
   background: transparent;
 }
+
+/* Message typography */
+.message > * + * {
+  margin-block-start: 0.72em;
+}
+.message :is(p, li) {
+  white-space: pre-wrap;
+}
+.message :is(h1, h2, h3) {
+  display: block;
+  letter-spacing: -0.02em;
+  line-height: 1.45;
+}
+.message h1 {
+  font-size: 1.42em;
+}
+.message h2 {
+  font-size: 1.24em;
+}
+.message h3 {
+  font-size: 1.08em;
+}
+.message :is(ol, ul) {
+  margin-block-end: 0;
+  padding-inline-start: 1.65em;
+}
+.message :is(ol, ul):first-child {
+  margin-block-start: 0;
+}
+.message li + li {
+  margin-top: 0.22em;
+}
+.message li::marker {
+  color: var(--accent);
+  font-weight: 650;
+}
+.message a {
+  display: inline;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.message :not(pre) > code {
+  background: var(--card);
+  color: color-mix(in srgb, var(--accent) 65%, var(--ink));
+  border: 1px solid var(--line);
+  padding: 1px 5px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.code-card {
+  background: #101722;
+  border-radius: 13px;
+  color: #e3edff;
+  box-shadow: 0 2px 5px #0001;
+  isolation: isolate;
+}
+.code-card > .row {
+  background: color-mix(in srgb, var(--accent) 12%, #202a39);
+  padding: 6px 10px 6px 14px;
+  border-radius: 13px 13px 0 0;
+  border-bottom: 1px solid #ffffff16;
+  font:
+    12px ui-monospace,
+    monospace;
+}
+.code-card button {
+  font:
+    500 12px/1.5 system-ui,
+    sans-serif;
+  padding: 6px 10px;
+  background: #ffffff10;
+  border: 1px solid #ffffff18;
+  border-radius: 8px;
+}
+.code-card button:hover {
+  color: white;
+  background: #ffffff24;
+}
+.code-card pre {
+  padding: 13px 15px;
+  tab-size: 4;
+  scrollbar-width: thin;
+  border-radius: 0 0 13px 13px;
+}
+.code-card pre code {
+  font-size: 13px;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.chips button {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  border-radius: 99px;
+  font-weight: 500;
+}
+#folders button {
+  color: color-mix(in srgb, var(--accent) 78%, var(--ink));
+  background: color-mix(in srgb, var(--accent) 6%, var(--card));
+}
+.chips button:hover,
+#folders button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.stop-job {
+  border: 1px solid color-mix(in srgb, var(--bad) 32%, transparent);
+  font-weight: 650;
+  font-size: 13px;
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 9%, var(--card));
+  padding: 8px 12px;
+  border-radius: 10px;
+}
+.stop-job:before {
+  content: '';
+  background: currentColor;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+.stop-job:hover {
+  color: var(--bad);
+  border-color: currentColor;
+}
+[data-act='annotate'][aria-pressed='true'] svg {
+  fill: currentColor;
+}
+[data-prop='starred'][aria-pressed='true'] {
+  color: var(--orange);
+  background: color-mix(in srgb, var(--orange) 12%, transparent);
+}
+/* Screen and trackpad */
+#stream-state:not(.good) {
+  --t: var(--sub);
+}
+#stream-state.good:before {
+  background: #28c572;
+  box-shadow: 0 0 0 4px #28c57220;
+  margin-right: 3px;
+}
+#screen-controls select {
+  padding: 8px 10px;
+}
+#shot,
+#touchpad {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+}
+#shot {
+  background: #101722;
+  color: #bfcbdb;
+  min-height: 108px;
+  cursor: crosshair;
+}
+#shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: inherit;
+}
+#touch-panel {
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--raised);
+  padding: 10px;
+  gap: 10px;
+}
+#touchpad {
+  height: clamp(145px, 21dvh, 230px);
+  cursor: move;
+  background:
+    radial-gradient(
+        circle,
+        color-mix(in srgb, var(--accent) 19%, transparent) 1px,
+        transparent 1.2px
+      )
+      center/14px 14px,
+    var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--sub);
+  font-size: 13px;
+  font-weight: 550;
+}
+#touchpad:active {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  color: var(--accent);
+}
+#touch-panel button,
+.keys button {
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 0 var(--line);
+  background: var(--card);
+  flex: 1 0 auto;
+  min-width: 40px;
+}
+.keys {
+  gap: 7px;
+}
+.keys button {
+  padding: 7px 10px;
+}
+#touch-panel button:active,
+.keys button:active {
+  background: var(--raised);
+  box-shadow: none;
+}
 @media (min-width: 1080px) {
-  body:not(.collapsed) .pair-card {
-    display: none;
-  }
+  body:not(.collapsed) .pair-card,
   .topbar .tools [data-act='search'] {
     display: none;
   }
@@ -850,7 +1060,8 @@ body[data-mode='island'] {
   body {
     --right: 0px;
   }
-  .live-label {
+  .live-label,
+  body .inspector {
     display: none;
   }
   .topbar {
@@ -858,11 +1069,6 @@ body[data-mode='island'] {
   }
   .sidebar {
     padding-inline: 12px;
-  }
-}
-@media (max-width: 1079px) {
-  body .inspector {
-    display: none;
   }
   body.drawer .inspector {
     display: flex;
@@ -874,9 +1080,6 @@ body[data-mode='island'] {
     inset: 0;
     z-index: 31;
   }
-}
-body[data-mode='desktop'] .inspector {
-  display: none;
 }
 body[data-mode='desktop'].drawer .inspector {
   display: flex;
@@ -913,14 +1116,12 @@ body[data-mode='desktop'].drawer #shade {
 @container (max-width:620px) {
   .metrics,
   .appearances {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
-  .session .time {
-    display: none;
-  }
+  .session .time,
   .search kbd {
     display: none;
   }
@@ -937,6 +1138,42 @@ body[data-mode='desktop'].drawer #shade {
   .brand-icon {
     height: 32px;
     width: 32px;
+  }
+  .timeline {
+    padding: 2px;
+  }
+  .timeline article {
+    max-width: 97%;
+  }
+  .message {
+    padding: 10px 12px;
+  }
+  .code-card pre {
+    padding: 10px;
+  }
+  .chips {
+    gap: 5px;
+  }
+  .chips button {
+    padding: 8px 9px;
+  }
+  .keys button,
+  #touch-panel button,
+  #screen-controls .action,
+  .code-card button {
+    min-height: 38px;
+  }
+  #screen-controls,
+  #conversation,
+  #composer,
+  #jobs {
+    padding: 14px;
+  }
+  .keys button {
+    padding-inline: 9px;
+  }
+  #composer select {
+    width: 100%;
   }
 }
 @media (max-width: 767px) {

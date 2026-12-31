@@ -1,0 +1,330 @@
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+main {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+html,
+body {
+  background: transparent;
+  color: var(--ink);
+  font:
+    13px/1.45 'Segoe UI Variable',
+    'Microsoft YaHei UI',
+    sans-serif;
+  user-select: none;
+}
+main.liquid {
+  display: flex;
+  flex-direction: column;
+  border-radius: 22px;
+  border-color: var(--glass-edge);
+  background: linear-gradient(
+    150deg,
+    color-mix(in srgb, var(--card) 94%, transparent),
+    color-mix(in srgb, var(--canvas) 84%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+button,
+select,
+input,
+textarea {
+  background: var(--raised);
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: inherit;
+  padding: 7px 10px;
+  min-width: 0;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  background: none;
+  border-color: transparent;
+  transition: background var(--duration, 0.16s);
+}
+button:hover,
+button:focus-visible {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+}
+button:disabled {
+  opacity: 0.4;
+}
+button.primary {
+  background: var(--accent);
+  color: white;
+}
+svg {
+  flex: none;
+}
+header,
+.row,
+nav,
+form#entry {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+header {
+  height: 42px;
+  flex: none;
+  cursor: move;
+  padding: 0 9px 0 14px;
+}
+header > svg,
+.file svg,
+#ai {
+  color: var(--accent);
+}
+h2 {
+  font-size: 14px;
+  flex: 1;
+  margin: 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+section:not([hidden]),
+form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 9px;
+  padding: 0 12px 12px;
+  flex: 1;
+}
+article {
+  overflow: auto;
+  scrollbar-width: thin;
+  flex: 1;
+  min-height: 0;
+}
+article button:not(.primary) {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+article button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+input,
+nav button,
+.row button {
+  flex: 1;
+}
+small,
+p {
+  color: var(--sub);
+}
+#path,
+p {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin: 0 0 5px;
+}
+textarea {
+  resize: none;
+  min-height: 68px;
+}
+dialog {
+  border: none;
+  background: var(--card);
+  color: inherit;
+  border-radius: 16px;
+  padding: 12px;
+  width: 94%;
+  max-height: 96%;
+  overflow: auto;
+}
+dialog::backdrop {
+  background: #12203942;
+}
+#toast {
+  position: fixed;
+  bottom: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 95%;
+  border-radius: 14px;
+  color: var(--card);
+  background: var(--ink);
+  padding: 7px 15px;
+  pointer-events: none;
+  opacity: 0;
+}
+#toast.show {
+  opacity: 1;
+}
+[data-mode='box'] button {
+  padding: 6px;
+}
+[data-mode='box'] .row button {
+  flex: 0 0 26px;
+}
+[data-mode='box'] input {
+  width: 0;
+}
+[data-mode='box'] dialog input {
+  width: 100%;
+}
+[data-mode='box'] main {
+  border-radius: 17px;
+}
+aside {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  cursor: nwse-resize;
+  width: 16px;
+  height: 16px;
+  border: solid var(--sub);
+  border-width: 0 2px 2px 0;
+  border-bottom-right-radius: 9px;
+  opacity: 0.5;
+}
+[data-mode='box'] .collapsed :is(section, aside) {
+  display: none;
+}
+.collapsed #fold {
+  transform: rotate(180deg);
+}
+[data-mode='island'] header {
+  cursor: default;
+  height: 54px;
+  padding: 3px 6px;
+  gap: 1px;
+  touch-action: none;
+}
+[data-mode='island'] header:only-of-type {
+  justify-content: center;
+}
+[data-mode='island'] header button {
+  padding: 4px;
+  flex: auto;
+  height: 100%;
+  border-radius: 22px;
+  white-space: nowrap;
+  cursor: grab;
+}
+[data-id] svg,
+#home {
+  color: var(--accent);
+}
+[data-id='net'] svg {
+  color: var(--teal);
+}
+[data-id='sys'] svg {
+  color: var(--purple);
+}
+[data-id='timer'] svg {
+  color: var(--orange);
+}
+b,
+#reading,
+#clock {
+  font-variant-numeric: tabular-nums;
+}
+b {
+  font-size: 12px;
+  font-weight: 600;
+  display: grid;
+  text-align: left;
+}
+b small {
+  font-size: 11px;
+}
+.live svg {
+  color: var(--good);
+  animation: breathe 1.8s infinite alternate;
+}
+@keyframes breathe {
+  to {
+    opacity: 0.45;
+    filter: drop-shadow(0 0 4px var(--good));
+  }
+}
+[data-mode='island'] section {
+  padding: 10px 18px;
+  animation: arrive 0.18s ease-out;
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+}
+[data-mode='island'] .row button {
+  flex: none;
+}
+[data-mode='island'] form {
+  padding: 0;
+}
+[data-mode='island'] #home {
+  align-self: center;
+}
+#reading {
+  display: flex;
+  justify-content: space-between;
+  font-size: 21px;
+  align-items: center;
+}
+.chart {
+  width: 100%;
+  height: 138px;
+  margin-top: 12px;
+}
+#clock {
+  display: block;
+  font-size: 66px;
+  text-align: center;
+  font-weight: 550;
+  letter-spacing: -3px;
+}
+#clock + .row {
+  justify-content: center;
+}
+#clock + .row button {
+  width: auto;
+  padding: 8px 26px;
+}
+.magnetic header:after {
+  content: '松手融合回灵动岛';
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 24px;
+  background: var(--card);
+  box-shadow: inset 0 0 18px var(--accent);
+  color: var(--accent);
+  font-weight: 650;
+}
+@media (max-width: 250px) {
+  [data-mode='island'] header {
+    height: 100%;
+  }
+  b,
+  b small {
+    font-size: 14px;
+  }
+  #fuse {
+    align-self: flex-start;
+    height: 32px;
+    flex: none;
+  }
+}

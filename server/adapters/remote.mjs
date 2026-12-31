@@ -74,25 +74,268 @@ export function runPowerShell(script, {
   });
 }
 
-const screenshotScript = String.raw`
-Add-Type -AssemblyName System.Drawing,System.Windows.Forms
-$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$full = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
-try {
-  $capture = [System.Drawing.Graphics]::FromImage($full)
-  $capture.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-  $factor = [Math]::Min(1.0, 1440.0 / [Math]::Max($bounds.Width, $bounds.Height))
-  $small = New-Object System.Drawing.Bitmap([int]($factor*$bounds.Width), [int]($factor*$bounds.Height))
-  $graphics = [System.Drawing.Graphics]::FromImage($small)
-  $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-  $graphics.DrawImage($full, 0, 0, $small.Width, $small.Height)
-  $stream = New-Object System.IO.MemoryStream
-  $small.Save($stream, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-  $stream.WriteTo([Console]::OpenStandardOutput())
-} finally {
-  foreach ($item in @($stream,$graphics,$small,$capture,$full)) { if ($item) { $item.Dispose() } }
+// Only this constant is compiled. All desktop requests are UTF-8 JSON data.
+const workerScript = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+Add-Type -ReferencedAssemblies System.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Web.Extensions.dll -TypeDefinition @'
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Windows.Forms;
+using System.IO;
+using System.Diagnostics;
+using System.Web.Script.Serialization;
+using System;
+using System.Runtime.InteropServices;
+
+[StructLayout(LayoutKind.Sequential)]
+public struct INPUT {
+  public uint type;
+  public InputUnion u;
 }
+[StructLayout(LayoutKind.Explicit)]
+public struct InputUnion {
+  [FieldOffset(0)] public KEYBDINPUT ki;
+  [FieldOffset(0)] public MOUSEINPUT mi;
+}
+[StructLayout(LayoutKind.Sequential)]
+public struct MOUSEINPUT {
+  public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo;
+}
+[StructLayout(LayoutKind.Sequential)]
+public struct KEYBDINPUT {
+  public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo;
+}
+public static class Win32 {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+  public class Request {
+    public long id;
+    public string op, type, text;
+    public int maxWidth, quality, dx, dy, delta;
+    public double? x, y;
+    public double x2, y2;
+    public byte vk, mod1, mod2;
+  }
+
+  static void SendText(string text) {
+    INPUT[] keys = new INPUT[text.Length * 2];
+    for (int i = 0; i < keys.Length; i++) {
+      keys[i].type = 1;
+      keys[i].u.ki.wScan = text[i / 2];
+      keys[i].u.ki.dwFlags = (i % 2 == 0) ? 4u : 6u;
+    }
+    if (SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(INPUT))) != keys.Length)
+      throw new InvalidOperationException();
+  }
+  public static void TapKey(byte vk, byte mod1, byte mod2) {
+    if (mod1 != 0) keybd_event(mod1, 0, 0, UIntPtr.Zero);
+    if (mod2 != 0) keybd_event(mod2, 0, 0, UIntPtr.Zero);
+    keybd_event(vk, 0, 0, UIntPtr.Zero);
+    keybd_event(vk, 0, 2, UIntPtr.Zero);
+    if (mod2 != 0) keybd_event(mod2, 0, 2, UIntPtr.Zero);
+    if (mod1 != 0) keybd_event(mod1, 0, 2, UIntPtr.Zero);
+  }
+  static void Move(int x, int y) {
+    if (!SetCursorPos(x,y)) throw new InvalidOperationException();
+  }
+  static void Mouse(uint flags, int delta = 0) {
+    mouse_event(flags, 0, 0, delta, UIntPtr.Zero);
+  }
+  static void Input(Request r, Rectangle b) {
+    int x = b.Left + (int)Math.Round(r.x.GetValueOrDefault() * (b.Width-1));
+    int y = b.Top + (int)Math.Round(r.y.GetValueOrDefault() * (b.Height-1));
+    if (r.x.HasValue) Move(x,y);
+    switch (r.type) {
+      case "move": break;
+      case "move_rel":
+        Point p;
+        if (!GetCursorPos(out p)) throw new InvalidOperationException();
+        Move(Math.Max(b.Left, Math.Min(b.Right-1, p.X + r.dx)),
+             Math.Max(b.Top, Math.Min(b.Bottom-1, p.Y + r.dy)));
+        break;
+      case "drag":
+        int tx = b.Left + (int)Math.Round(r.x2 * (b.Width-1));
+        int ty = b.Top + (int)Math.Round(r.y2 * (b.Height-1));
+        Mouse(2);
+        try {
+          for (int i=1; i<=16; i++) {
+            Move(x + (tx-x)*i/16, y + (ty-y)*i/16);
+            System.Threading.Thread.Yield();
+          }
+        } finally { Mouse(4); }
+        break;
+      case "click": Mouse(2); Mouse(4); break;
+      case "double_click": Mouse(2); Mouse(4); Mouse(2); Mouse(4); break;
+      case "right_click": Mouse(8); Mouse(16); break;
+      case "scroll": Mouse(0x800, r.delta); break;
+      case "key": TapKey(r.vk, r.mod1, r.mod2); break;
+      case "text": SendText(r.text); break;
+      default: throw new ArgumentException();
+    }
+  }
+
+  static readonly ImageCodecInfo jpeg = Array.Find(ImageCodecInfo.GetImageEncoders(),
+    c => c.FormatID == ImageFormat.Jpeg.Guid);
+  static Bitmap full, small;
+  static Bitmap Surface(ref Bitmap bitmap, int w, int h) {
+    if (bitmap == null || bitmap.Width != w || bitmap.Height != h) {
+      if (bitmap != null) bitmap.Dispose();
+      bitmap = new Bitmap(w, h, PixelFormat.Format32bppRgb);
+    }
+    return bitmap;
+  }
+  static object Capture(Request r, Rectangle b, Stopwatch clock) {
+    int w = Math.Min(r.maxWidth, b.Width);
+    int h = Math.Max(1, (int)Math.Round((double)b.Height*w/b.Width));
+    Bitmap image = Surface(ref full, b.Width, b.Height);
+    using (Graphics g = Graphics.FromImage(image))
+      g.CopyFromScreen(b.Location, Point.Empty, b.Size);
+    if (w != b.Width) {
+      image = Surface(ref small, w, h);
+      using (Graphics g = Graphics.FromImage(image)) {
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+        g.DrawImage(full, 0, 0, w, h);
+      }
+    }
+    using (var options = new EncoderParameters(1))
+    using (var bytes = new MemoryStream()) {
+      options.Param[0] = new EncoderParameter(Encoder.Quality, (long)r.quality);
+      image.Save(bytes, jpeg, options);
+      if (bytes.Length > 8388608) throw new InvalidOperationException();
+      string b64 = Convert.ToBase64String(bytes.GetBuffer(), 0, (int)bytes.Length);
+      return new { r.id, ok=true, b64, w, h, ms=clock.ElapsedMilliseconds };
+    }
+  }
+
+  public static void Run() {
+    SetProcessDPIAware();
+    var json = new JavaScriptSerializer { MaxJsonLength = 12582912 };
+    string line;
+    while ((line = Console.ReadLine()) != null) {
+      var clock = Stopwatch.StartNew();
+      Request r = json.Deserialize<Request>(line);
+      object result;
+      try {
+        Rectangle bounds = Screen.PrimaryScreen.Bounds;
+        if (r.op == "screenshot") result = Capture(r, bounds, clock);
+        else {
+          Input(r, bounds);
+          result = new { r.id, ok=true, ms=clock.ElapsedMilliseconds };
+        }
+      } catch (Exception) { result = new { r.id, ok=false }; }
+      Console.WriteLine(json.Serialize(result));
+    }
+  }
+}
+'@
+[Win32]::Run()
 `;
+
+function startWorker() {
+  if (process.platform !== 'win32') fail('Interactive Windows desktop required', 501);
+  const env = { ...process.env };
+  delete env.ANTIGRAVITY_CSRF_TOKEN;
+  return spawn(powershell, ['-NoProfile', '-NonInteractive', '-Sta', '-OutputFormat', 'Text',
+    '-EncodedCommand', Buffer.from(workerScript, 'utf16le').toString('base64')],
+    { windowsHide: true, shell: false, env, stdio: ['pipe', 'pipe', 'ignore'] });
+}
+
+// mockWorker is a factory returning a ChildProcess-compatible duplex transport.
+function desktopQueue(mockWorker, idleMs) {
+  let worker, active, idle, closed = false, sequence = 0;
+  let tail = Promise.resolve();
+  const unavailable = () => Object.assign(new Error('Desktop worker unavailable'), { statusCode: 503 });
+
+  function stop(child = worker) {
+    if (!child || worker !== child) return;
+    worker = null;
+    clearTimeout(idle);
+    active?.reject(Object.assign(unavailable(), { disconnected: true }));
+    child.stdin.destroy();
+    child.stdout.destroy();
+    if (child.exitCode != null || child.signalCode != null) return;
+    if (mockWorker || !child.pid) return child.kill();
+    const killer = spawn(path.join(system32, 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'],
+      { windowsHide: true, stdio: 'ignore', timeout: 2000 });
+    killer.once('error', () => child.kill());
+    killer.once('close', () => child.kill());
+  }
+
+  function open() {
+    const child = worker = (mockWorker ?? startWorker)();
+    const broken = () => stop(child);
+    child.on('error', broken);
+    child.once('exit', broken);
+    child.once('close', broken);
+    child.stdin.on('error', broken);
+    child.stdout.on('error', broken);
+    child.stdout.once('end', broken);
+    let buffer = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => {
+      if (worker !== child) return;
+      buffer += chunk;
+      if (!active || buffer.length > 12 * 1024 * 1024) return broken();
+      if (!chunk.includes('\n')) return;
+      let reply;
+      try { reply = JSON.parse(buffer); } catch { return broken(); }
+      buffer = '';
+      if (reply?.id !== active.id || typeof reply.ok !== 'boolean') return broken();
+      if (reply.ok) active.resolve(reply);
+      else active.reject(unavailable());
+      active = null;
+    });
+    return child;
+  }
+
+  async function exchange(payload, signal) {
+    signal?.throwIfAborted();
+    if (closed) throw unavailable();
+    clearTimeout(idle);
+    const child = worker || open();
+    const id = ++sequence;
+    const pending = Promise.withResolvers();
+    active = { id, ...pending };
+    const timer = setTimeout(() => stop(child), 10000);
+    try {
+      try { child.stdin.write(JSON.stringify({ id, ...payload }) + '\n'); }
+      catch { stop(child); }
+      return await pending.promise;
+    } finally {
+      active = null;
+      clearTimeout(timer);
+      if (worker === child) idle = setTimeout(() => stop(child), idleMs).unref();
+    }
+  }
+
+  return {
+    request(payload, signal) {
+      // Never replay an input whose acknowledgement was lost.
+      const result = tail.then(async () => {
+        try { return await exchange(payload, signal); }
+        catch (error) {
+          if (!error.disconnected || closed || payload.op !== 'screenshot') throw error;
+          return exchange(payload, signal);
+        }
+      });
+      tail = result.catch(() => {});
+      return result;
+    },
+    close() { closed = true; stop(); },
+  };
+}
+
+export function bounded(value, fallback, min, max) {
+  const n = value == null || value === '' ? fallback : Number(value);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+}
 
 const services = [
   ['meshcentral', 'MeshCentral', 'meshCentralUrl'],
@@ -153,113 +396,33 @@ async function checkedScript(script, input) {
   return { ok: true };
 }
 
-export function createRemoteAdapter({ config, deskbox, db, getPort = () => config.port }) {
-  let cached, expires = 0, capture;
-  async function captureScreenshot() {
-    if (Date.now() < expires) return cached;
-    capture ??= runPowerShell(screenshotScript, { binary: true, maxBytes: 8 * 1024 * 1024 })
-      .then(({ stdout, exitCode, timedOut, truncated }) => {
-        if (exitCode || timedOut || truncated || stdout[0] !== 255 || stdout[1] !== 216) {
-          fail('Screenshot unavailable. Check that an interactive Windows desktop is active.', 503);
-        }
-        cached = stdout;
-        expires = Date.now() + 250;
-        return stdout;
-      }).finally(() => { capture = undefined; });
-    return capture;
+export function createRemoteAdapter({
+  config = {}, deskbox, db, getPort = () => config.port, mockWorker, idleMs = 180000,
+} = {}) {
+  const queue = desktopQueue(mockWorker, idleMs);
+  let cached, pending, generation = 0;
+  async function captureScreenshot({ maxWidth, quality, fresh = false, signal } = {}) {
+    maxWidth = bounded(maxWidth, 1280, 480, 1920);
+    quality = bounded(quality, 65, 30, 90);
+    const key = [generation, maxWidth, quality].join('/');
+    if (!fresh && cached?.key === key && performance.now() < cached.expires) return cached.image;
+    if (!fresh && pending?.key === key) return pending.promise;
+    const version = generation;
+    const promise = queue.request({ op: 'screenshot', maxWidth, quality }, signal).then(({ b64 }) => {
+      const image = Buffer.from(typeof b64 === 'string' ? b64 : '', 'base64');
+      if (image.length > 8388608 || image[0] !== 255 || image[1] !== 216) fail('Invalid screenshot', 503);
+      if (version === generation) cached = { key, image, expires: performance.now() + 80 };
+      return image;
+    }).finally(() => { if (pending?.promise === promise) pending = null; });
+    if (!fresh) pending = { key, promise };
+    return promise;
   }
 
-  const inputScript = String.raw`
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -Namespace SymInput -Name Native -MemberDefinition @'
-using System;
-using System.Runtime.InteropServices;
-
-[StructLayout(LayoutKind.Sequential)]
-public struct INPUT {
-  public uint type;
-  public InputUnion u;
-}
-[StructLayout(LayoutKind.Explicit)]
-public struct InputUnion {
-  [FieldOffset(0)] public KEYBDINPUT ki;
-  [FieldOffset(0)] public MOUSEINPUT mi;
-}
-[StructLayout(LayoutKind.Sequential)]
-public struct MOUSEINPUT {
-  public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo;
-}
-[StructLayout(LayoutKind.Sequential)]
-public struct KEYBDINPUT {
-  public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo;
-}
-public static class Win32 {
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-  [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-
-  public static void SendText(string text) {
-    foreach (char c in text) {
-      INPUT[] inputs = new INPUT[2];
-      inputs[0].type = 1;
-      inputs[0].u.ki.wVk = 0;
-      inputs[0].u.ki.wScan = (ushort)c;
-      inputs[0].u.ki.dwFlags = 0x0004; // KEYEVENTF_UNICODE
-      inputs[1].type = 1;
-      inputs[1].u.ki.wVk = 0;
-      inputs[1].u.ki.wScan = (ushort)c;
-      inputs[1].u.ki.dwFlags = 0x0004 | 0x0002; // KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
-      SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
-    }
+  function close() {
+    generation++;
+    cached = pending = null;
+    queue.close();
   }
-  public static void TapKey(byte vk, byte mod1, byte mod2) {
-    if (mod1 != 0) keybd_event(mod1, 0, 0, UIntPtr.Zero);
-    if (mod2 != 0) keybd_event(mod2, 0, 0, UIntPtr.Zero);
-    keybd_event(vk, 0, 0, UIntPtr.Zero);
-    keybd_event(vk, 0, 2, UIntPtr.Zero);
-    if (mod2 != 0) keybd_event(mod2, 0, 2, UIntPtr.Zero);
-    if (mod1 != 0) keybd_event(mod1, 0, 2, UIntPtr.Zero);
-  }
-}
-'@
-$raw = [Console]::In.ReadToEnd()
-$req = $raw | ConvertFrom-Json
-$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-if ($null -ne $req.x -and $null -ne $req.y) {
-  $px = $b.X + [int][Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, [double]$req.x)) * ($b.Width - 1))
-  $py = $b.Y + [int][Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, [double]$req.y)) * ($b.Height - 1))
-  [SymInput.Win32]::SetCursorPos($px, $py) | Out-Null
-}
-switch ($req.type) {
-  'move' { }
-  'click' {
-    [SymInput.Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-    [SymInput.Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-  }
-  'double_click' {
-    [SymInput.Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-    [SymInput.Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 60
-    [SymInput.Win32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-    [SymInput.Win32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-  }
-  'right_click' {
-    [SymInput.Win32]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
-    [SymInput.Win32]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
-  }
-  'scroll' {
-    $d = [int]$req.delta
-    [SymInput.Win32]::mouse_event(0x0800, 0, 0, $d, [UIntPtr]::Zero)
-  }
-  'text' {
-    [SymInput.Win32]::SendText([string]$req.text)
-  }
-  'key' {
-    [SymInput.Win32]::TapKey([byte]$req.vk, [byte]$req.mod1, [byte]$req.mod2)
-  }
-}
-`;
 
   const KEY_MAP = {
     Win: [0x5B, 0, 0], Esc: [0x1B, 0, 0], Enter: [0x0D, 0, 0], Backspace: [0x08, 0, 0],
@@ -271,34 +434,39 @@ switch ($req.type) {
     'Ctrl+Z': [0x5A, 0x11, 0], 'Ctrl+S': [0x53, 0x11, 0], 'Ctrl+W': [0x57, 0x11, 0],
   };
 
-  async function sendInput({ type, x, y, delta, key, text } = {}) {
-    if (!['click', 'double_click', 'right_click', 'move', 'scroll', 'key', 'text'].includes(type)) {
+  async function sendInput({ type, x, y, x2, y2, dx, dy, delta = -240, key, text } = {}) {
+    if (!['click', 'double_click', 'right_click', 'move', 'move_rel', 'drag', 'scroll', 'key', 'text'].includes(type))
       fail('Unsupported input type');
+    const payload = { op: 'input', type };
+    const unit = n => Number.isFinite(n) && n >= 0 && n <= 1;
+    if (type === 'move' || type === 'drag' || x !== undefined || y !== undefined) {
+      if (type === 'move_rel' || !unit(x) || !unit(y)) fail('Invalid coordinates');
+      Object.assign(payload, { x, y });
     }
-    const payload = { type };
-    if (x != null || y != null) {
-      if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) fail('Invalid coordinates');
-      payload.x = Math.max(0, Math.min(1, Number(x)));
-      payload.y = Math.max(0, Math.min(1, Number(y)));
+    if (type === 'move_rel') {
+      if (![dx, dy].every(n => Number.isInteger(n) && Math.abs(n) <= 4096)) fail('Invalid relative movement');
+      Object.assign(payload, { dx, dy });
+    }
+    if (type === 'drag') {
+      if (!unit(x2) || !unit(y2)) fail('Invalid drag destination');
+      Object.assign(payload, { x2, y2 });
     }
     if (type === 'scroll') {
-      const n = Number(delta ?? -240);
-      if (!Number.isFinite(n)) fail('Invalid scroll delta');
-      payload.delta = Math.max(-2400, Math.min(2400, Math.round(n)));
+      if (!Number.isInteger(delta) || Math.abs(delta) > 2400) fail('Invalid scroll delta');
+      payload.delta = delta;
     }
     if (type === 'text') {
-      if (typeof text !== 'string' || !text.length || text.length > 2048 || text.includes('\0')) {
+      if (typeof text !== 'string' || !text.length || text.length > 2048 || text.includes('\0') || !text.isWellFormed())
         fail('Invalid text input');
-      }
       payload.text = text;
     }
     if (type === 'key') {
-      const spec = KEY_MAP[key];
-      if (!spec) fail('Unsupported shortcut key');
-      [payload.vk, payload.mod1, payload.mod2] = spec;
+      if (typeof key !== 'string' || !Object.hasOwn(KEY_MAP, key)) fail('Unsupported shortcut key');
+      [payload.vk, payload.mod1, payload.mod2] = KEY_MAP[key];
     }
-    await checkedScript(inputScript, JSON.stringify(payload));
-    expires = 0; // Invalidate screenshot cache so next frame reflects the click immediately
+    generation++;
+    cached = null;
+    await queue.request(payload);
     return { ok: true };
   }
 
@@ -470,5 +638,6 @@ Add-Type -Namespace SymHub -Name Media -MemberDefinition '[System.Runtime.Intero
         ', ' + reachable + '/' + configured + ' configured sidecars reachable' };
   }
 
-  return { captureScreenshot, sendInput, execCommand, runAction, getSidecarStatus, proxy, proxyUpgrade, smokeTest };
+  return { close, captureScreenshot, sendInput, execCommand, runAction, getSidecarStatus, proxy, proxyUpgrade, smokeTest };
 }
+

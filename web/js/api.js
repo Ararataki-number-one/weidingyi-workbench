@@ -1,29 +1,29 @@
-export const $ = (selector, root = document) => root.querySelector(selector);
-export const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-export const enc = encodeURIComponent;
+export const $ = (selector, root = document) => root.querySelector(selector),
+  $$ = (selector, root = document) => [...root.querySelectorAll(selector)],
+  enc = encodeURIComponent;
 export const esc = (value) =>
   String(value ?? '').replace(
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
-export const mode = document.body.dataset.mode;
-export const state = {
-  view: 'overview',
-  metrics: {},
-  summary: {},
-  samples: [],
-  sessions: [],
-  jobs: [],
-  boxes: [],
-  productivity: { todos: [], notes: [], clipboard: [] },
-  config: {},
-  health: {},
-  desktop: {},
-  ag: {},
-};
-export const bus = new EventTarget();
-export const emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail }));
-export const on = (name, fn) => bus.addEventListener(name, (e) => fn(e.detail));
+export const mode = document.body.dataset.mode,
+  state = {
+    view: 'overview',
+    metrics: {},
+    summary: {},
+    samples: [],
+    sessions: [],
+    jobs: [],
+    boxes: [],
+    productivity: { todos: [], notes: [], clipboard: [] },
+    config: {},
+    health: {},
+    desktop: {},
+    ag: {},
+  };
+export const bus = new EventTarget(),
+  emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail })),
+  on = (name, fn) => bus.addEventListener(name, (e) => fn(e.detail));
 export const themes = {
   system: '跟随系统',
   defaultLight: '原装极简浅色',
@@ -45,7 +45,7 @@ const paths = {
   down: 'm6 9 6 6 6-6',
   next: 'm9 6 6 6-6 6',
   back: 'm15 6-6 6 6 6',
-  open: 'M14 3h7v7M21 3 10 14M10 4H5a2 2 0 00-2 2v13q0 2 2 2h13q2 0 2-2v-5',
+  open: 'M14 3h7v7M21 3 10 14M10 4H5a2 2 0 00-2 2v13q0 2 2 2h12q2 0 2-2v-5',
   send: 'M3 3l19 9-19 9 4-9zM7 12h14',
   cpu: 'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
   ram: 'M2 6h20v11H2zM6 10v3m4-3v3m4-3v3m4-3v3M5 17v2m5-2v2m4-2v2m5-2v2',
@@ -71,7 +71,7 @@ const paths = {
   lock: 'M5 10h14v11H5zM8 10V7a4 4 0 018 0v3m-4 5v2',
   mute: 'M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6',
   play: 'M4 4v16l10-8zM17 5v14m4-14v14',
-  skip: 'M5 4v16l12-8zM20 4v16',
+  skip: 'M4 4v16l12-8zM20 4v16',
   codex:
     'M7 4.5A5 5 0 0116 4a5 5 0 015 7 5 5 0 01-4 8.5A5 5 0 018 20a5 5 0 01-5-7 5 5 0 014-8.5ZM7 4.5v10l9 5.2M16 4 7 9.3M21 11l-9-5M17 19.5v-10L8 4M8 20l9-5.2M3 13l9 5',
   antigravity: 'M2 19C7 19 8 5 12 5s5 14 10 14M7 15q5-6 10 0',
@@ -82,12 +82,12 @@ export function icon(name, size = 18) {
 export const btn = (action, glyph, title, attrs = '', label = '') =>
   `<button type="button" class="${label ? 'action' : 'icon'}" data-act="${action}" title="${esc(title)}" aria-label="${esc(title)}" ${attrs}>${icon(glyph)}${esc(label)}</button>`;
 export const status = (text, tone = 'sub') => `<span class="status-pill ${tone}">${esc(text)}</span>`;
-export const provider = (p) => (p === 'antigravity' ? 'Antigravity' : 'Codex');
-export const badge = (p) =>
-  `<span class="brand-icon ${p === 'antigravity' ? 'purple' : 'blue'}" title="${provider(p)}">${icon(p, 21)}</span>`;
+export const provider = (p) => (p === 'antigravity' ? 'Antigravity' : 'Codex'),
+  badge = (p) =>
+    `<span class="brand-icon ${p === 'antigravity' ? 'purple' : 'blue'}" title="${provider(p)}">${icon(p, 21)}</span>`;
 export const number = (n) =>
-  Number.isFinite(Number(n)) && n != null ? Math.round(n).toLocaleString('en-US') : '—';
-export const pct = (n) => number(n) + '%';
+    Number.isFinite(Number(n)) && n != null ? Math.round(n).toLocaleString('en-US') : '—',
+  pct = (n) => number(n) + '%';
 export function bytes(n, rate = false) {
   if (n == null || !Number.isFinite(+n)) return '—';
   let i = 0;
@@ -96,7 +96,10 @@ export function bytes(n, rate = false) {
     i++;
   }
   return (
-    Number(n.toFixed(i && n < 100 ? 1 : 0)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i] + (rate ? '/s' : '')
+    Number(Number(n).toFixed(i && n < 100 ? 1 : 0)) +
+    ' ' +
+    ['B', 'KB', 'MB', 'GB', 'TB'][i] +
+    (rate ? '/s' : '')
   );
 }
 export const speed = (n) => bytes(n, true);
@@ -123,39 +126,40 @@ export function uptime(seconds) {
     .join(' ');
 }
 export const host = () =>
-  state.metrics.hostname || state.metrics.host?.hostname || state.metrics.hostName || location.hostname;
-export const elapsed = () =>
-  uptime(
-    state.metrics.uptimeSeconds ??
-      state.metrics.uptimeSec ??
-      state.metrics.uptime ??
-      state.metrics.host?.uptime,
-  );
+    state.metrics.hostname ||
+    state.metrics.host?.hostname ||
+    state.metrics.hostName ||
+    location.hostname,
+  elapsed = () =>
+    uptime(
+      state.metrics.uptimeSeconds ??
+        state.metrics.uptimeSec ??
+        state.metrics.uptime ??
+        state.metrics.host?.uptime,
+    );
 export const bar = (n) =>
   `<div class="bar"><i style="width:${Math.min(100, Math.max(0, Number(n) || 0))}%"></i></div>`;
 let graphId = 0;
 export function chart(net = false) {
-  const id = ++graphId;
-  const keys = net ? ['rx', 'tx'] : ['cpu', 'ram'];
-  const data = state.samples.slice(-30);
-  const peak = net ? Math.max(1, ...data.flatMap((s) => keys.map((k) => s[k]))) * 1.1 : 100;
-  return `<svg class="chart" viewBox="0 0 500 112" preserveAspectRatio="none" aria-label="${net ? '下载和上传' : 'CPU 和内存'}近 30 次采样">
-    <path d="M0 5H500M0 39H500M0 73H500M0 107H500" stroke="var(--line)" stroke-dasharray="4 4"/>
-    ${keys
-      .map((key, i) => {
-        const color = i ? 'var(--teal)' : 'var(--accent)';
-        const points = data.map((s, j) => [
+  const id = ++graphId,
+    keys = net ? ['rx', 'tx'] : ['cpu', 'ram'],
+    data = state.samples.slice(-30),
+    peak = net ? Math.max(1, ...data.flatMap((s) => keys.map((k) => s[k]))) * 1.1 : 100;
+  return `<svg class="chart" viewBox="0 0 500 112" preserveAspectRatio="none" aria-label="${net ? '下载和上传' : 'CPU 和内存'}近 30 次采样"><path d="M0 5H500M0 39H500M0 73H500M0 107H500" stroke="var(--line)" stroke-dasharray="4 4"/>${keys
+    .map((key, i) => {
+      const color = i ? 'var(--teal)' : 'var(--accent)',
+        points = data.map((s, j) => [
           (500 * j) / Math.max(1, data.length - 1),
           107 - (s[key] * 102) / peak,
         ]);
-        if (!points.length) return '';
-        const path = points.map(([x, y], j) => (j ? `L${x} ${y}` : `M${x} ${y}`)).join('');
-        const [x, y] = points.at(-1);
-        return `<defs><linearGradient id="g${id}-${i}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".2"/><stop offset="1" stop-color="${color}" stop-opacity=".01"/></linearGradient></defs>
-      <path d="${path}V107H0Z" fill="url(#g${id}-${i})"/><path d="${path}" stroke="${color}" stroke-width="2.3" stroke-linejoin="round" fill="none" vector-effect="non-scaling-stroke"/><circle cx="${x}" cy="${y}" r="3" fill="${color}"/>`;
-      })
-      .join('')}</svg>`;
+      if (!points.length) return '';
+      const path = points.map(([x, y], j) => (j ? `L${x} ${y}` : `M${x} ${y}`)).join(''),
+        [x, y] = points.at(-1);
+      return `<defs><linearGradient id="g${id}-${i}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".2"/><stop offset="1" stop-color="${color}" stop-opacity=".01"/></linearGradient></defs><path d="${path}V107H0Z" fill="url(#g${id}-${i})"/><path d="${path}" stroke="${color}" stroke-width="2.3" stroke-linejoin="round" fill="none" vector-effect="non-scaling-stroke"/><circle cx="${x}" cy="${y}" r="3" fill="${color}"/>`;
+    })
+    .join('')}</svg>`;
 }
+
 let toastTimer;
 export function toast(message) {
   const el = $('#toast');
@@ -175,14 +179,16 @@ export async function copy(text) {
     ($('dialog[open]') || document.body).append(field);
     field.value = text;
     field.select();
-    const ok = document.execCommand('copy');
-    field.remove();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } finally {
+      field.remove();
+    }
     if (!ok) return window.prompt('请手动复制', text);
   }
   toast('已复制');
 }
-
-// Explicit credentials never enter desktop state, storage or request URLs.
 let explicitToken = '';
 export function setToken(token) {
   explicitToken = token;
@@ -209,14 +215,26 @@ export async function api(path, method = 'GET', body, options = {}) {
     const msg = (await res.json().catch(() => null))?.error;
     throw Object.assign(new Error(msg || '请求失败 ' + res.status), { status: res.status });
   }
+  if (res.status === 204) return null;
   return options.image ? res.blob() : res.json();
 }
 export const post = (path, body = {}) => api(path, 'POST', body);
+export const cancelJob = (jobId) => post(`ai/jobs/${encodeURIComponent(jobId)}/cancel`);
+export const patchAntigravityMeta = (id, annotations) =>
+  api('ai/sessions/antigravity/' + enc(id), 'PATCH', { annotations });
+export function remoteStreamUrl({ fps = 6, quality = 65, maxWidth = 1280 } = {}) {
+  return '/api/remote/stream?' + new URLSearchParams({ fps, quality, maxWidth });
+}
+export function remoteScreenshotUrl({ maxWidth, quality } = {}) {
+  const query = new URLSearchParams({ t: Date.now() });
+  if (maxWidth != null) query.set('maxWidth', maxWidth);
+  if (quality != null) query.set('quality', quality);
+  return '/api/remote/screenshot?' + query;
+}
 export function modal(title, html, submit, action = '确定') {
   const el = $('#modal');
   if (el.open) el.close();
-  el.innerHTML = `<form class="stack"><div class="row"><h2>${esc(title)}</h2>${btn('close', 'x', '关闭')}</div>${html}
-    <div class="bad" role="alert"></div>${submit ? `<button class="primary">${esc(action)}</button>` : ''}</form>`;
+  el.innerHTML = `<form class="stack"><div class="row"><h2>${esc(title)}</h2>${btn('close', 'x', '关闭')}</div>${html}<div class="bad" role="alert"></div>${submit ? `<button class="primary">${esc(action)}</button>` : ''}</form>`;
   $('[data-act=close]', el).onclick = () => el.close();
   const form = $('form', el);
   form.onsubmit = async (e) => {
@@ -262,8 +280,7 @@ export async function send(body) {
   return result;
 }
 export async function refreshProductivity() {
-  const data = await api('productivity/state');
-  state.productivity = data;
+  state.productivity = await api('productivity/state');
   emit('productivity');
 }
 export const cwdOptions = () =>

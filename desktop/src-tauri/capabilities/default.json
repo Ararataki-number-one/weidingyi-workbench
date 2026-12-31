@@ -1,0 +1,16 @@
+{
+  "identifier": "default",
+  "description": "Only local workbench windows",
+  "remote": { "urls": ["http://127.0.0.1:4318/*"] },
+  "windows": ["main", "island", "pill-*", "deskbox-*"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:event:default"
+  ]
+}

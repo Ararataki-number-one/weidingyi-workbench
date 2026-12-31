@@ -65,6 +65,7 @@ object Vault {
         val index = p.hosts.indexOf(host)
         check(prefs(c).edit().putString("sealed", data).putInt("route", index).commit())
         install(c, p, index)
+        WeidingyiWidgetProvider.refresh(c)
     }
 
     @Synchronized
@@ -72,5 +73,6 @@ object Vault {
         current.value?.close()
         current.value = null
         prefs(c).edit().remove("sealed").remove("route").apply()
+        WeidingyiWidgetProvider.refresh(c)
     }
 }

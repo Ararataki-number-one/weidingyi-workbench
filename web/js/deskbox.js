@@ -167,6 +167,7 @@ function edit(raw) {
 }
 async function boxesChanged() {
   state.boxes = (await api('deskbox/boxes')).boxes;
+  if (window.__TAURI_INTERNALS__) import('./native-bridge.js').then(m => m.syncBoxes());
   boxesView();
 }
 async function action(b) {

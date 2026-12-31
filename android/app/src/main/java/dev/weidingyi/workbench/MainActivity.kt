@@ -35,6 +35,7 @@ fun Obj.chat() =
         s("sessionId", s("conversationId", s("id"))),
         s("title", "对话"),
         s("cwd"),
+        job = s("activeJobId", s("runningJobId")),
     )
 
 class Nav {

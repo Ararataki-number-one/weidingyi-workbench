@@ -128,4 +128,41 @@ class ProtocolTest {
             }
         }
     }
+
+    @Test
+    fun zoomIdentityAndCenterPivot() {
+        assertEquals(normalize(100f, 50f, 400, 200),
+            normalizeZoomed(100f, 50f, 400, 200, 1f, 0f, 0f))
+        assertEquals(.25f to .75f, normalizeZoomed(0f, 200f, 400, 200, 2f, 0f, 0f))
+        assertEquals(.5f to .5f, normalizeZoomed(200f, 100f, 400, 200, 4f, 0f, 0f))
+    }
+
+    @Test
+    fun zoomTranslationAndBounds() {
+        assertEquals(.375f to .75f, normalizeZoomed(200f, 150f, 400, 200, 2f, 100f, -50f))
+        assertEquals(0f to 1f, normalizeZoomed(-30f, 220f, 400, 200, 2f, 200f, -100f))
+        assertEquals(1f to 0f, normalizeZoomed(410f, -5f, 400, 200, 2f, -200f, 100f))
+        assertTrue(runCatching { normalizeZoomed(1f, 2f, 10, 20, 0f, 0f, 0f) }.isFailure)
+    }
+
+    @Test
+    fun markdownFencesPreserveLiterals() {
+        val blocks = parseMarkdown("# 标题\n```kt\n  **原样**\n- x\n```\n### 尾部")
+        assertEquals(3, blocks.size)
+        assertEquals(1, (blocks.first() as MarkdownBlock.Line).level)
+        assertEquals(MarkdownBlock.Code("kt", "  **原样**\n- x"), blocks[1])
+        assertEquals(3, (blocks.last() as MarkdownBlock.Line).level)
+        assertEquals(MarkdownBlock.Code("", "未结束"), parseMarkdown("```\n未结束").single())
+    }
+
+    @Test
+    fun markdownInlineAndLists() {
+        val lines = parseMarkdown("## **粗体** `x`\n- 项目\n2. `**literal**`\n* 未闭合 **")
+            .filterIsInstance<MarkdownBlock.Line>()
+        assertEquals(2, lines.first().level)
+        assertEquals(listOf(Inline("粗体", bold = true), Inline(" "), Inline("x", code = true)), lines.first().spans)
+        assertEquals(listOf("", "•", "2.", "•"), lines.map { it.marker })
+        assertEquals(Inline("**literal**", code = true), lines[2].spans.single())
+        assertEquals("未闭合 **", lines.last().spans.single().text)
+    }
 }

@@ -28,7 +28,7 @@ fun Obj.finished() =
             "done",
             "failed",
             "error",
-            "cancelled",
+            "cancelled", "canceled",
             "succeeded",
             "finished",
         ) || s("exitCode").isNotEmpty()
@@ -136,24 +136,63 @@ fun SessionDetailScreen(chat: Chat) {
                 id.isNotBlank() &&
                     data.s("sessionId", data.s("conversationId")) == id &&
                     data.s("provider", provider) == provider
-            if (sameSession && job.isEmpty()) job = data.jobId()
+            if (sameSession && (job.isEmpty() || (live.finished() && !data.finished() && data.jobId() != job))) {
+                job = data.jobId()
+                logs = ""
+            }
             if (data.jobId() == job) update(data)
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+        val detail =
+            remote(if (id.isEmpty()) "" else "ai/sessions/${enc(provider)}/${enc(id)}", refresh)
+        val metadata = detail.o("session").ifEmptyObj { detail }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton({ n.back() }) { Text("← 返回") }
             Text(chat.title, Modifier.weight(1f), maxLines = 1, fontWeight = FontWeight.Bold)
+            if (provider == "antigravity" && id.isNotBlank()) {
+                listOf("pinned" to "置顶", "starred" to "星标").forEach { (field, label) ->
+                    val initial = metadata.s(field, detail.s(field)) == "true"
+                    var selected by remember(id, initial) { mutableStateOf(initial) }
+                    var saving by remember(id) { mutableStateOf(false) }
+                    TextButton({
+                        saving = true
+                        val next = !selected
+                        c.launchTask(scope) {
+                            try {
+                                h.api("ai/sessions/antigravity/${enc(id)}", obj(field to next), "PATCH")
+                                selected = next
+                                refresh++
+                            } finally { saving = false }
+                        }
+                    }, enabled = !saving && detail.isNotEmpty()) {
+                        Text(if (selected) "✓$label" else label)
+                    }
+                }
+            }
             TextButton({ n.open(Chat(provider, cwd = cwd)) }) { Text("新建") }
         }
         if (id.isEmpty() && job.isEmpty()) {
             Segments(listOf("Codex", "Antigravity"), providers.indexOf(provider)) {
                 provider = providers[it]
             }
+        }
+        if (provider == "codex") {
+            val folders = remote("deskbox/boxes")
+            var edit by remember { mutableStateOf(false) }
+            Strip {
+                FilterChip(edit, { edit = !edit }, { Text(if (cwd.isBlank()) "工作目录" else "修改目录") })
+                folders.rows("boxes").ifEmpty { folders.rows("items") }.forEach { box ->
+                    val path = box.s("path").ifBlank { box.s("rootPath").ifBlank { box.s("root") } }
+                    if (path.isNotBlank()) FilterChip(cwd == path, {
+                        cwd = if (cwd == path) "" else path
+                    }, { Text(box.s("name", box.s("title", path))) })
+                }
+            }
+            if (edit) Field("工作目录（可选）", cwd) { cwd = it }
+        } else if (id.isEmpty()) {
             Field("工作目录（可选）", cwd) { cwd = it }
         }
-        val detail =
-            remote(if (id.isEmpty()) "" else "ai/sessions/${enc(provider)}/${enc(id)}", refresh)
         val messages = detail.rows("messages").ifEmpty { detail.rows("items") }
         val snapshot =
             remote(if (job.isEmpty() || live.finished()) "" else "ai/jobs/${enc(job)}", job, 3000)
@@ -187,10 +226,10 @@ fun SessionDetailScreen(chat: Chat) {
                         Fold("思考过程", m.s("thinking"))
                         Fold("工具调用", m["toolCalls"]?.toString().orEmpty())
                         SelectionContainer {
-                            Text(
-                                m.s("content"),
-                                color = if (m.s("role") == "error") p.bad else p.ink,
-                            )
+                            CompositionLocalProvider(LocalContentColor provides
+                                (if (m.s("role") == "error") p.bad else p.ink)) {
+                                MarkdownText(m.s("content"))
+                            }
                         }
                     }
                 }
@@ -210,6 +249,20 @@ fun SessionDetailScreen(chat: Chat) {
                 }
         }
         Strip {
+            if (job.isNotBlank() && !live.finished()) {
+                var cancelling by remember(job) { mutableStateOf(false) }
+                TextButton({
+                    val target = job
+                    cancelling = true
+                    c.launchTask(scope) {
+                        try {
+                            val result = h.api("ai/jobs/${enc(target)}/cancel", obj()).jobData()
+                            if (target == job && result.finished()) update(result)
+                            else c.tip("已请求中止")
+                        } finally { cancelling = false }
+                    }
+                }, enabled = !cancelling) { Text("中止任务", color = p.bad) }
+            }
             if (provider == "codex")
                 listOf("queue", "exec").forEach {
                     FilterChip(mode == it, { mode = it }, { Text(it) })
@@ -233,9 +286,9 @@ fun SessionDetailScreen(chat: Chat) {
                                         "approvalMode" to if (auto) "auto" else "safe",
                                     ),
                                 )
-                            job = reply.s("jobId")
+                            job = reply.s("jobId", reply.o("job").jobId())
                             logs = ""
-                            update(reply)
+                            update(Obj(reply + reply.jobData()))
                             text = ""
                             refresh++
                         } finally {
@@ -246,6 +299,11 @@ fun SessionDetailScreen(chat: Chat) {
                 enabled = !busy && text.isNotBlank(),
             ) {
                 Text("发送")
+            }
+        }
+        Strip {
+            listOf("汇报当前进度", "跑测试并总结", "清理并提交变更").forEach { prompt ->
+                SuggestionChip({ text = prompt }, { Text(prompt) }, shape = CircleShape)
             }
         }
         Field("给 $provider 发送消息", text, multi = true) { text = it }

@@ -92,3 +92,14 @@ fun normalize(x: Float, y: Float, width: Int, height: Int): Pair<Float, Float> {
     require(width > 0 && height > 0 && x.isFinite() && y.isFinite())
     return (x / width).coerceIn(0f, 1f) to (y / height).coerceIn(0f, 1f)
 }
+
+// Invert graphicsLayer's center pivot. Pan is measured in viewport pixels.
+fun normalizeZoomed(
+    tapX: Float, tapY: Float, viewW: Int, viewH: Int,
+    scale: Float, panX: Float, panY: Float,
+): Pair<Float, Float> {
+    require(scale in 1f..4f && panX.isFinite() && panY.isFinite())
+    val cx = viewW / 2f
+    val cy = viewH / 2f
+    return normalize(cx + (tapX - cx - panX) / scale, cy + (tapY - cy - panY) / scale, viewW, viewH)
+}

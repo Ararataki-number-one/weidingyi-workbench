@@ -433,3 +433,218 @@ test('SSE: initial metrics, island and persisted desktop change are delivered on
       assert.deepEqual(await next('state_update'), { key: 'desktop', value });
     } finally { await reader.cancel(); }
   }));
+
+import { EventEmitter, once } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createRemoteAdapter } from '../adapters/remote.mjs';
+
+const jpeg = Buffer.from([255, 216, 255, 217]);
+function desktopFixture() {
+  const requests = [];
+  const live = new Set();
+  let busy = 0, peak = 0, starts = 0;
+  function mockWorker() {
+    starts++;
+    const child = new EventEmitter();
+    live.add(child);
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.kill = () => {
+      if (live.delete(child)) child.emit('exit', 1);
+    };
+    child.stdin.on('data', bytes => {
+      const request = JSON.parse(bytes);
+      requests.push(request);
+      peak = Math.max(peak, ++busy);
+      setImmediate(() => {
+        busy--;
+        if (request.text === 'crash') return child.kill();
+        const id = request.text === 'mismatch' ? -1 : request.id;
+        const reply = JSON.stringify({ id, ok: true, b64: jpeg.toString('base64') });
+        child.stdout.write(reply.slice(0, 5));
+        child.stdout.write(reply.slice(5) + '\r\n');
+      });
+    });
+    return child;
+  }
+  return { mockWorker, requests, live, get starts() { return starts; }, get peak() { return peak; } };
+}
+
+async function testGateway(t, options) {
+  const dir = await mkdtemp(join(tmpdir(), 'hub-v2-'));
+  const cli = join(dir, 'simulated.mjs');
+  await writeFile(cli, `
+    import { spawn } from 'node:child_process';
+    const sub = spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)'], { stdio: 'inherit' });
+    sub.once('spawn', () => console.log(process.pid));
+    setTimeout(()=>{},30000);
+  `);
+  const server = createServer({ dataDir: dir, background: false, codexHome: dir,
+    antigravityHome: dir, codexExecutable: cli, ...options });
+  t.after(async () => {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/';
+  const request = (path, body, headers) => fetch(base + path, {
+    method: body === undefined ? 'GET' : 'POST', body: JSON.stringify(body),
+    headers: { Connection: 'close', ...headers }, signal: AbortSignal.timeout(8000),
+  });
+  return { server, request };
+}
+
+test('Remote input validates relative pixels, drag endpoints and shortcut names', async t => {
+  const desktop = desktopFixture();
+  const { request } = await testGateway(t, desktop);
+  const move = { type: 'move_rel', dx: -10, dy: 23 };
+  const drag = { type: 'drag', x: 0, y: 0.5, x2: 1, y2: 0 };
+  for (const body of [move, drag, { type: 'key', key: 'Win+D' }])
+    assert.deepEqual(await (await request('remote/input', body)).json(), { ok: true });
+  for (const body of [{ ...move, dy: 4097 }, { ...move, dx: '1' }, { ...move, dx: 1.5 },
+    { ...drag, x2: -0.01 }, { ...drag, y: null }, { ...drag, y2: undefined },
+    { type: 'key', key: 'constructor' }, { type: 'unknown' }])
+    assert.equal((await request('remote/input', body)).status, 400);
+  assert.deepEqual(desktop.requests.map(r => r.type), ['move_rel', 'drag', 'key']);
+  assert.equal(desktop.requests[2].mod1, 0x5b);
+});
+
+test('Desktop JSON lines serialize requests, match IDs, clamp options and recover after exit', async t => {
+  const d = desktopFixture();
+  const remote = createRemoteAdapter(d);
+  t.after(() => remote.close());
+  assert.equal(d.starts, 0);
+  const [image] = await Promise.all([remote.captureScreenshot({ quality: 120, maxWidth: 100 }),
+    remote.sendInput({ type: 'text', text: '换行\n🙂' }), remote.captureScreenshot({ quality: 1 })]);
+  assert.deepEqual(image, jpeg);
+  assert.equal(d.peak, 1);
+  assert.equal(d.starts, 1);
+  assert.deepEqual(d.requests.map(r => r.id), [1, 2, 3]);
+  assert.deepEqual(d.requests[0], { id: 1, op: 'screenshot', quality: 90, maxWidth: 480 });
+  assert.equal(d.requests[2].quality, 30);
+  for (const text of ['crash', 'mismatch']) {
+    await assert.rejects(remote.sendInput({ type: 'text', text }), { statusCode: 503 });
+    await remote.sendInput({ type: 'click' });
+  }
+  assert.equal(d.starts, 3);
+  assert.equal(d.requests.length, 7);
+  remote.close();
+  assert.equal(d.live.size, 0);
+  await assert.rejects(remote.captureScreenshot(), { statusCode: 503 });
+});
+
+test('Screenshot cache varies by options and expires, idle worker restarts lazily', async t => {
+  const d = desktopFixture();
+  const remote = createRemoteAdapter({ mockWorker: d.mockWorker, idleMs: 40 });
+  t.after(() => remote.close());
+  await Promise.all([remote.captureScreenshot(), remote.captureScreenshot()]);
+  await remote.captureScreenshot();
+  assert.equal(d.requests.length, 1);
+  await remote.captureScreenshot({ quality: 70 });
+  assert.equal(d.requests.length, 2);
+  await delay(110);
+  assert.equal(d.live.size, 0);
+  await remote.captureScreenshot({ quality: 70 });
+  assert.equal(d.starts, 2);
+});
+
+test('Authenticated MJPEG sends two complete parts and stops capturing on disconnect', async t => {
+  const d = desktopFixture();
+  const { request, server } = await testGateway(t, d);
+  const headers = { 'CF-Connecting-IP': '192.0.2.7' };
+  assert.equal((await request('remote/stream', undefined, headers)).status, 401);
+  assert.equal(d.starts, 0);
+  headers.Authorization = 'Bearer ' + (await (await request('auth/pairing')).json()).token;
+  const still = await request('remote/screenshot?maxWidth=800&quality=70', undefined, headers);
+  assert.deepEqual(Buffer.from(await still.arrayBuffer()), jpeg);
+  assert.deepEqual(d.requests[0], { id: 1, op: 'screenshot', quality: 70, maxWidth: 800 });
+  const response = await request('remote/stream?fps=99&quality=5&maxWidth=9999', undefined, headers);
+  assert.equal(response.headers.get('content-type'), 'multipart/x-mixed-replace; boundary=frame');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('x-accel-buffering'), 'no');
+  const part = Buffer.concat([Buffer.from('--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n\r\n'),
+    jpeg, Buffer.from('\r\n')]);
+  const reader = response.body.getReader();
+  let data = Buffer.alloc(0);
+  try {
+    while (data.length < part.length * 2) {
+      const chunk = await reader.read();
+      assert.equal(chunk.done, false);
+      data = Buffer.concat([data, chunk.value]);
+    }
+    assert.deepEqual(data.subarray(0, part.length * 2), Buffer.concat([part, part]));
+    assert.equal(d.requests[1].maxWidth, 1920);
+    assert.equal(d.requests[1].quality, 30);
+  } finally { await reader.cancel(); }
+  await delay(50);
+  const count = d.requests.length;
+  await delay(180);
+  assert.equal(d.requests.length, count);
+  assert.equal(await new Promise(resolve => server.getConnections((_, n) => resolve(n))), 0);
+  await new Promise(resolve => server.close(resolve));
+  assert.equal(d.live.size, 0);
+});
+
+test('Cancel Codex process tree, persist cancelled, publish SSE and handle repeat requests', async t => {
+  const { request, server } = await testGateway(t);
+  const reader = (await request('events')).body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  async function nextJob(predicate) {
+    for (;;) {
+      const split = pending.indexOf('\n\n');
+      if (split < 0) {
+        const { done, value } = await reader.read();
+        assert.ok(!done);
+        pending += value;
+        continue;
+      }
+      const block = pending.slice(0, split);
+      pending = pending.slice(split + 2);
+      if (block.startsWith('event: ai_job_update\n')) {
+        const job = JSON.parse(block.split('\ndata: ')[1]);
+        if (predicate(job)) return job;
+      }
+    }
+  }
+  try {
+    const { jobId } = await (await request('ai/send', { provider: 'codex', prompt: 'wait' })).json();
+    const running = await nextJob(j => j.id === jobId && j.output);
+    const pid = Number(running.output);
+    assert.ok(pid > 0);
+    const cancel = 'ai/jobs/' + jobId + '/cancel';
+    assert.equal((await request(cancel, {}, { 'X-Forwarded-For': '192.0.2.4' })).status, 401);
+    assert.equal((await request('ai/jobs/missing/cancel', {})).status, 404);
+    assert.deepEqual(await (await request(cancel, {})).json(), { ok: true, status: 'cancelled' });
+    const event = await nextJob(j => j.id === jobId && j.status !== 'running');
+    assert.equal(event.status, 'cancelled');
+    assert.deepEqual(server.hub.db.getJob(jobId), event);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.deepEqual(await (await request(cancel, {})).json(),
+      { ok: true, status: 'cancelled', alreadyFinished: true });
+  } finally { await reader.cancel(); }
+});
+
+test('Lost screenshot is retried once on a new worker', async t => {
+  const d = desktopFixture();
+  const remote = createRemoteAdapter({ mockWorker() {
+    const child = d.mockWorker();
+    if (d.starts === 1) child.stdin.once('data', child.kill);
+    return child;
+  } });
+  t.after(() => remote.close());
+  assert.deepEqual(await remote.captureScreenshot(), jpeg);
+  assert.equal(d.starts, 2);
+  assert.deepEqual(d.requests.map(r => r.id), [1, 2]);
+});
+
+if (process.platform !== 'win32') {
+  test('Desktop routes report unsupported platform without affecting the gateway', async t => {
+    const { request } = await testGateway(t);
+    for (const path of ['remote/screenshot', 'remote/stream'])
+      assert.equal((await request(path)).status, 501);
+    assert.equal((await request('remote/input', { type: 'click' })).status, 501);
+    assert.equal((await request('health')).status, 200);
+  });
+}

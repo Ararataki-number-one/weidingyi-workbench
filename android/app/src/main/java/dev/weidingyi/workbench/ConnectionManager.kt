@@ -17,6 +17,7 @@ data class Event(val name: String, val data: Obj)
 class ConnectionManager(
     val config: Pairing,
     initial: String = "",
+    requestLimitMs: Long = 0,
     val save: (String) -> Unit = {},
 ) {
     val active = MutableStateFlow(initial.takeIf { it in config.hosts } ?: config.hosts.first())
@@ -28,6 +29,7 @@ class ConnectionManager(
 
     private val client =
         OkHttpClient.Builder()
+            .callTimeout(requestLimitMs, TimeUnit.MILLISECONDS)
             .eventListener(
                 object : EventListener() {
                     override fun requestHeadersStart(call: Call) {

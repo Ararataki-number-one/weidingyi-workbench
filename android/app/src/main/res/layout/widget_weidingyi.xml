@@ -1,0 +1,19 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_card" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:paddingHorizontal="16dp" android:gravity="center_vertical"
+    android:background="@drawable/widget_card">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:text="未定义" android:textColor="#FFFFFF" android:textSize="18sp" android:textStyle="bold"/>
+        <TextView android:id="@+id/widget_status" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:text="连接中" android:textColor="#89DAFF"/>
+        <TextView android:id="@+id/widget_refresh" android:layout_width="56dp" android:layout_height="48dp"
+            android:gravity="center" android:text="刷新" android:textColor="#B9D9FF"/>
+    </LinearLayout>
+    <TextView android:id="@+id/widget_ai" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="活跃 AI 会话  —" android:textSize="16sp" android:textStyle="bold" android:textColor="#FFFFFF"/>
+    <TextView android:id="@+id/widget_metrics" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:paddingTop="5dp" android:text="CPU  —     RAM  —" android:textSize="14sp" android:textColor="#CFDFF8"/>
+</LinearLayout>

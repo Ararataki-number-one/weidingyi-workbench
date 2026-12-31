@@ -157,6 +157,20 @@ function probe(cli, args) {
   });
 }
 
+// Only target process handles launched here. POSIX children lead their own groups.
+async function killTree(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return false;
+  if (process.platform === 'win32') {
+    const exe = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    return new Promise((resolve, reject) => {
+      execFile(exe, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 },
+        error => error ? reject(error) : resolve(true));
+    });
+  }
+  process.kill(-child.pid, 'SIGKILL');
+  return true;
+}
+
 export function createCodexAdapter({
   codexHome = join(homedir(), '.codex'), config = {}, db, emit = () => {}, codexExecutable,
 } = {}) {
@@ -283,22 +297,26 @@ export function createCodexAdapter({
     const logs = { output: '', error: '' };
     let finished = false;
     let child;
-    function finish(code, error) {
+    const done = Promise.withResolvers();
+    const entry = { finish, done: done.promise };
+    function finish(code, error, status = code === 0 ? 'completed' : 'failed') {
       if (finished || closed) return;
       finished = true;
-      children.delete(child);
+      children.delete(job.id);
       if (error) logs.error += '\n' + error;
       emit('ai_job_update', db.updateJob(job.id, {
-        ...logs, exitCode: code, status: code === 0 ? 'completed' : 'failed',
+        ...logs, exitCode: code, status,
       }));
+      done.resolve(status);
     }
     try {
       const env = { ...process.env, CODEX_HOME: home };
       delete env.ANTIGRAVITY_CSRF_TOKEN;
       child = spawn(cli.command, [...cli.args, ...args], {
-        shell: false, cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+        shell: false, cwd, env, detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
       });
-      children.set(child, finish);
+      entry.child = child;
+      children.set(job.id, entry);
       for (const [stream, field] of [[child.stdout, 'output'], [child.stderr, 'error']]) {
         stream.setEncoding('utf8').on('data', chunk => {
           if (finished || closed) return;
@@ -307,11 +325,31 @@ export function createCodexAdapter({
         });
       }
       child.once('error', err => finish(null, 'Codex could not start: ' + err.code));
-      child.once('close', (code, signal) => finish(code, signal));
+      child.once('close', async (code, signal) => {
+        // taskkill may complete after the CLI closes its pipes.
+        if (await entry.stopping) finish(code, null, 'cancelled');
+        else finish(code, signal);
+      });
     } catch (err) {
       finish(null, 'Codex could not start: ' + err.code);
     }
     return { jobId: job.id, status: finished ? 'failed' : 'running' };
+  }
+
+  async function cancelJob(jobId) {
+    const job = db.getJob(jobId);
+    if (!job) throw Object.assign(new Error('Job not found'), { statusCode: 404 });
+    const finished = status => ({ ok: true, status, alreadyFinished: true });
+    if (!['running', 'pending', 'queued'].includes(job.status)) return finished(job.status);
+    const entry = children.get(jobId);
+    if (!entry) throw Object.assign(new Error('No managed Codex process for this job'), { statusCode: 409 });
+    entry.stopping ??= killTree(entry.child).catch(() => false);
+    if (!await entry.stopping) {
+      entry.stopping = null;
+      if (entry.child.exitCode != null || entry.child.signalCode != null) return finished(await entry.done);
+      throw Object.assign(new Error('Could not terminate Codex process tree'), { statusCode: 503 });
+    }
+    return { ok: true, status: await entry.done };
   }
 
   async function smokeTest() {
@@ -324,11 +362,12 @@ export function createCodexAdapter({
   }
 
   function close() {
-    for (const [child, finish] of children) {
+    for (const { child, finish, stopping } of children.values()) {
       finish(null, 'SymHub stopped before Codex exited.');
-      child.kill();
+      if (!stopping) killTree(child).catch(() => child.kill());
     }
     closed = true;
   }
-  return { listSessions, getSession, sendMessage, smokeTest, close };
+  return { listSessions, getSession, sendMessage, cancelJob, smokeTest, close };
 }
+

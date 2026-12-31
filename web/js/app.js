@@ -31,6 +31,8 @@ import {
 } from './views.js';
 import { boxesView, widgets, refreshFiles } from './deskbox.js';
 import { mountIsland } from './island.js';
+const isDesktopApp = Boolean(window.__TAURI_INTERNALS__);
+const native = isDesktopApp ? import('./native-bridge.js') : null;
 
 const key = 'symhub.desktop',
   body = document.body;
@@ -69,7 +71,8 @@ async function sync(leaving = false) {
   saving = true;
   const value = s.desktop;
   try {
-    await api('state/desktop', 'PUT', value, { keepalive: leaving });
+    if (isDesktopApp) await (await native).saveWeb(value, leaving);
+    else await api('state/desktop', 'PUT', value, { keepalive: leaving });
     if (value === s.desktop) localStorage.removeItem(key + '.dirty');
   } catch (err) {
     pending = true;
@@ -397,7 +400,11 @@ function listen() {
     },
   };
   for (const [name, fn] of Object.entries(events))
-    stream.addEventListener(name, (e) => fn(JSON.parse(e.data)));
+    stream.addEventListener(name, (e) => {
+      const data = JSON.parse(e.data);
+      if (isDesktopApp) native.then(m => m.forward(name, data));
+      fn(data);
+    });
   let reconnect = false;
   stream.onopen = () => {
     connected(true);
@@ -499,7 +506,10 @@ async function start() {
     });
     if (m) metrics(m);
     chrome();
-    mountIsland();
+    if (isDesktopApp) {
+      $('#island')?.remove();
+      (await native).connect(navigate);
+    } else mountIsland();
     if (mode !== 'island') {
       const extra = JSON.parse(sessionStorage.getItem('symhub.open') || '{}');
       sessionStorage.removeItem('symhub.open');
@@ -519,5 +529,5 @@ async function start() {
     if (navigator.onLine) report(err);
   }
 }
-if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('/sw.js').catch(report);
+if (!isDesktopApp && 'serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('/sw.js').catch(report);
 start();

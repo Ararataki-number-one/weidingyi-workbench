@@ -9,7 +9,8 @@ import { createDb } from './db.mjs';
 import { createCodexAdapter } from './adapters/codex.mjs';
 import { createAntigravityAdapter } from './adapters/antigravity.mjs';
 import { createSystemAdapter } from './adapters/system.mjs';
-import { createRemoteAdapter } from './adapters/remote.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { bounded, createRemoteAdapter } from './adapters/remote.mjs';
 import { createDeskboxAdapter } from './adapters/deskbox.mjs';
 import { createUpstreamAdapter } from './adapters/upstream.mjs';
 import { createTunnelAdapter } from './adapters/tunnel.mjs';
@@ -127,7 +128,7 @@ export function createServer(options = {}) {
   };
   const system = createSystemAdapter({ config, getPort, background });
   const deskbox = createDeskboxAdapter({ config, saveConfig });
-  const remote = createRemoteAdapter({ config, deskbox, db, getPort });
+  const remote = createRemoteAdapter({ mockWorker: options.mockWorker, config, deskbox, db, getPort });
   const codex = createCodexAdapter({ ...options, config, db, emit });
   const antigravity = createAntigravityAdapter({ ...options, config, db, emit });
   const adapters = { db_fts5: db, codex_adapter: codex, antigravity_adapter: antigravity,
@@ -154,7 +155,49 @@ export function createServer(options = {}) {
     emit('clipboard_update', value);
     return value;
   }
+  const streams = new Set();
+  const imageOptions = query => ({ maxWidth: query.get('maxWidth'), quality: query.get('quality') });
+
+  async function streamFrames(res, query) {
+    const period = 1000 / bounded(query.get('fps'), 5, 1, 15);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const options = { ...imageOptions(query), fresh: true, signal };
+    function stop() {
+      streams.delete(stop);
+      controller.abort();
+      if (!res.destroyed) res.destroy();
+    }
+    streams.add(stop);
+    res.once('close', stop);
+    const ready = () => !signal.aborted && !res.destroyed && !res.writableEnded;
+    try {
+      while (ready()) {
+        const start = performance.now();
+        if (!res.writableNeedDrain && res.writableLength < 2 * 1024 * 1024) {
+          const image = await remote.captureScreenshot(options);
+          if (!ready()) break;
+          // Wait for the first successful capture so platform errors remain JSON.
+          if (!res.headersSent) res.writeHead(200, {
+            'Content-Type': 'multipart/x-mixed-replace; boundary=frame',
+            'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no',
+          });
+          res.write('--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + image.length + '\r\n\r\n');
+          res.write(image);
+          res.write('\r\n');
+        }
+        await sleep(Math.max(1, Math.ceil(period - (performance.now() - start))), undefined, { signal });
+      }
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    } finally {
+      streams.delete(stop);
+      res.off('close', stop);
+    }
+  }
+
   function disconnect() {
+    for (const stop of streams) stop();
     for (const res of clients) res.end();
     clients.clear();
   }
@@ -300,8 +343,9 @@ export function createServer(options = {}) {
         case '/api/ai/jobs': return reply({ jobs: db.listJobs(limitOf(query)) });
         case '/api/system/metrics': return reply(system.getMetrics());
         case '/api/remote/sidecars': return reply({ sidecars: await remote.getSidecarStatus() });
+        case '/api/remote/stream': return streamFrames(res, query);
         case '/api/remote/screenshot': {
-          const image = await remote.captureScreenshot();
+          const image = await remote.captureScreenshot(imageOptions(query));
           res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': image.length });
           return res.end(image);
         }
@@ -345,6 +389,8 @@ export function createServer(options = {}) {
       if (!access.explicit || body.confirm !== true) fail(403, 'Explicit pairing token and confirm: true required');
     }
     if (method === 'POST') {
+      const cancel = /^\/api\/ai\/jobs\/([^/]+)\/cancel$/.exec(path);
+      if (cancel) return reply(await codex.cancelJob(decode(cancel[1])));
       switch (path) {
         case '/api/auth/regenerate':
           if (!access.local) fail(403, 'Regeneration is local only');
@@ -478,6 +524,7 @@ export function createServer(options = {}) {
   const close = server.close.bind(server);
   server.close = callback => {
     disconnect();
+    remote.close();
     return close(callback);
   };
   server.once('close', () => {
@@ -507,3 +554,4 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close());
 }
+

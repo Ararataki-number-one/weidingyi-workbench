@@ -28,7 +28,7 @@ class SseMonitorService : Service() {
         val notification =
             Notification.Builder(this, "monitor")
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
-                .setContentTitle("未定义")
+                .setContentTitle("Undef")
                 .setContentText("正在监听电脑任务")
                 .setOngoing(true)
                 .build()

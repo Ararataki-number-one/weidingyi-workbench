@@ -77,7 +77,7 @@ function strip(force=false) {
   header.hidden = !!opened && !ids.length;
   header.innerHTML = (opened ? ear : '') + (ids.map(k=>
     `<button data-id="${k}" title="${labels[k]} · 点击展开，向下拖出">${pieces[k]}</button>`).join('')
-    || '<button id="home">未定义 · 打开工作台</button>') +
+    || '<button id="home">Undef · 打开工作台</button>') +
     (pill ? '<button title="融合回岛" id="fuse">'+icon('merge',16)+'</button>' : '') +
     (opened ? ear : '');
   paint();

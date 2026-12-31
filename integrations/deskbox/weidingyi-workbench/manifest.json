@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "weidingyi.workbench",
-  "name": "未定义 · AI 工作台",
+  "name": "Undef · AI 工作台",
   "version": "0.4.0",
-  "author": "未定义",
+  "author": "Undef",
   "description": "查看本机 AI、网络与隧道状态，直接向 Codex 或 Antigravity 发送任务。",
   "capabilities": ["http-and-rss-feeds", "script-sandbox", "interactive-http"],
   "minSize": { "width": 340, "height": 340 },
@@ -14,7 +14,7 @@
   ],
   "script": { "entry": "logic.js", "tickIntervalMs": 0 },
   "capsule": {
-    "title": "未定义",
+    "title": "Undef",
     "summary": "${$computed.activity}",
     "badge": "${$computed.tunnel}",
     "badgeIsWarning": "${$computed.tone == 'warning'}"
@@ -54,7 +54,7 @@
       "onClick": { "type": "source.refresh", "targetId": "overview" }
     },
     "open": {
-      "type": "Button", "column": 1, "text": "打开未定义", "horizontalAlignment": "stretch",
+      "type": "Button", "column": 1, "text": "打开 Undef", "horizontalAlignment": "stretch",
       "onClick": { "type": "url.open", "url": "http://127.0.0.1:4318/" }
     }
   }

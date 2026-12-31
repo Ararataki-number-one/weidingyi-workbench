@@ -114,7 +114,7 @@ private fun Records(kind: String, rows: List<Obj>, refresh: () -> Unit) {
     val manager = remember { c.getSystemService(ClipboardManager::class.java)!! }
     fun copy(value: String) {
         require(value.isNotEmpty())
-        manager.setPrimaryClip(ClipData.newPlainText("未定义", value))
+        manager.setPrimaryClip(ClipData.newPlainText("Undef", value))
         c.tip("已复制到手机")
     }
     fun save(value: String, push: Boolean = false) {

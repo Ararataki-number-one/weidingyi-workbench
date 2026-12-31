@@ -52,8 +52,9 @@ try {
         Start-Process -FilePath $installer -ArgumentList '/S' -Wait -WindowStyle Hidden
     } finally {
         Start-Sleep -Milliseconds 800
-        if (!(Test-Path -LiteralPath $exePath -PathType Leaf)) {
-            $exePath = Join-Path $env:LOCALAPPDATA '未定义\weidingyi.exe'
+        $defaultExe = Join-Path $env:LOCALAPPDATA 'Undef\weidingyi.exe'
+        if (Test-Path -LiteralPath $defaultExe -PathType Leaf) {
+            $exePath = $defaultExe
         }
         if (Test-Path -LiteralPath $exePath -PathType Leaf) {
             Start-Process -FilePath $exePath -WorkingDirectory ([IO.Path]::GetDirectoryName($exePath))
@@ -94,7 +95,7 @@ fn launch(installer: &Path, sha256: &str) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("安装包必须位于本地磁盘"))?;
     let exe = env::current_exe().or_else(|err| {
         env::var_os("LOCALAPPDATA")
-            .map(|dir| PathBuf::from(dir).join(r"未定义\weidingyi.exe"))
+            .map(|dir| PathBuf::from(dir).join(r"Undef\weidingyi.exe"))
             .ok_or(err)
     })?;
     let system =

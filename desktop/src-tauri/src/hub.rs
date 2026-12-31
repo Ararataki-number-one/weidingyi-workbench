@@ -51,7 +51,9 @@ fn request(path: &str, deadline: Instant) -> Result<Value> {
     Ok(serde_json::from_str(body)?)
 }
 fn ready(deadline: Instant) -> bool {
-    request("health", deadline).is_ok_and(|v| v["name"] == "未定义" && v["auth"]["local"] == true)
+    request("health", deadline).is_ok_and(|v| {
+        matches!(v["name"].as_str(), Some("Undef" | "未定义")) && v["auth"]["local"] == true
+    })
 }
 pub struct Hub(pub Option<Child>);
 impl Hub {

@@ -7,7 +7,7 @@ $rootDir = Split-Path -Parent $PSScriptRoot
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $valueName = 'WeidingyiWorkbench'
 $desktopDir = [Environment]::GetFolderPath('Desktop')
-$shortcutPath = Join-Path $desktopDir '未定义工作台.url'
+$shortcutPath = Join-Path $desktopDir 'Undef 工作台.url'
 
 if ($Remove) {
   Remove-ItemProperty -Path $runKey -Name $valueName -ErrorAction SilentlyContinue

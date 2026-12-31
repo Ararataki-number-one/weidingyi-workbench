@@ -1,7 +1,7 @@
 --[[
 ==IslandPlugin==
 @id weidingyi-island
-@name 未定义
+@name Undef
 @version 0.4.0
 @api 1
 @min_host 0.4.2
@@ -12,7 +12,7 @@
 ==Channels==
 [default]
 kind = "activity"
-label = "未定义 · AI 工作台"
+label = "Undef · AI 工作台"
 resident = "always"
 ==/Channels==
 ]]
@@ -30,8 +30,8 @@ local function open_workbench()
 end
 
 local offline = {
-  online = false, badge = "未定义 · 离线", sessions = "工作台未连接",
-  jobs = "任务 —", network = "请在本机启动「未定义」", load = "CPU —   RAM —",
+  online = false, badge = "Undef · 离线", sessions = "工作台未连接",
+  jobs = "任务 —", network = "请在本机启动 Undef", load = "CPU —   RAM —",
 }
 
 local function view(state)
@@ -50,7 +50,7 @@ local function view(state)
         ui.text(state.jobs, { color = dot }),
         ui.text(state.network, { style = "metric" }),
         ui.text(state.load, { style = "caption" }),
-        ui.button(ui.text("打开「未定义」工作台"), open_workbench),
+        ui.button(ui.text("打开 Undef 工作台"), open_workbench),
       },
     },
   }

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "未定义",
+  "productName": "Undef",
   "version": "0.4.0",
   "identifier": "com.weidingyi.workbench",
   "build": { "frontendDist": "http://127.0.0.1:4318" },

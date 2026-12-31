@@ -1,6 +1,6 @@
 // QuickJS only projects host data. DeskBox owns polling, permissions and POSTs.
 function offline(view) {
-  view.activity = '未定义 · 离线';
+  view.activity = 'Undef · 离线';
   view.network = '请检查本地服务与网络权限';
   view.load = 'CPU —     RAM —';
   view.tunnel = '隧道未知';

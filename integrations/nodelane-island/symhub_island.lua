@@ -1,7 +1,7 @@
 --[[
 ==IslandPlugin==
 @id weidingyi-island
-@name 未定义
+@name Undef
 @version 1.0.0
 @api 1
 @min_host 0.4.2
@@ -11,7 +11,7 @@
 ==Channels==
 [default]
 kind = "activity"
-label = "未定义 · 个人工作台"
+label = "Undef · 个人工作台"
 resident = "always"
 ==/Channels==
 ]]

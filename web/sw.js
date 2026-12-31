@@ -1,4 +1,4 @@
-const version = 'symhub-shell-b6';
+const version = 'undef-shell-b7';
 const shell = [
   '/',
   '/index.html',
@@ -28,7 +28,7 @@ self.addEventListener('activate', (event) =>
   event.waitUntil(
     (async () => {
       for (const key of await caches.keys())
-        if (key.startsWith('symhub-shell-') && key !== version) await caches.delete(key);
+        if ((key.startsWith('symhub-shell-') || key.startsWith('undef-shell-')) && key !== version) await caches.delete(key);
       await self.clients.claim();
     })(),
   ),

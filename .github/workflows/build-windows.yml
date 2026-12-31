@@ -37,10 +37,18 @@ jobs:
         working-directory: upstream/nodelane-island
         shell: powershell
         run: |
-          rustup component add rust-docs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo fetch --locked --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Retry($Label, [scriptblock]$Action) {
+            for ($attempt = 1; $attempt -le 4; $attempt++) {
+              & $Action
+              if ($LASTEXITCODE -eq 0) { return }
+              if ($attempt -eq 4) { throw "$Label failed after 4 attempts (exit $LASTEXITCODE)" }
+              Write-Warning "$Label failed (attempt $attempt, exit $LASTEXITCODE); retrying in $($attempt * 5)s..."
+              Start-Sleep -Seconds ($attempt * 5)
+            }
+          }
+          Invoke-Retry 'rustup component add rust-docs' { rustup component add rust-docs }
+          Invoke-Retry 'cargo fetch' { cargo fetch --locked --target x86_64-pc-windows-msvc }
           .\scripts\package.ps1 -Unsigned
 
       - name: Stage Island runtime and bundled plugin
@@ -77,33 +85,46 @@ jobs:
         with:
           dotnet-version: '10.0.404'
 
-      - name: Prepare pinned toolchains and commit the tray patch locally
-        working-directory: upstream/deskbox
+      - name: Prepare short-path DeskBox build tree and commit tray patch
         run: |
-          if ((dotnet --version) -ne '10.0.404') { throw 'Unexpected .NET SDK' }
-          rustup show
+          $deskboxDir = Join-Path $env:RUNNER_TEMP 'db'
+          if (Test-Path -LiteralPath $deskboxDir) { Remove-Item -LiteralPath $deskboxDir -Recurse -Force }
+          git clone --no-hardlinks upstream/deskbox $deskboxDir
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git apply --check ../../patches/deskbox.patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git apply ../../patches/deskbox.patch
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git -c user.name=CI -c user.email=ci@weidingyi.local commit -am "weidingyi: managed tray hide"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $changes = git status --porcelain
-          if ($LASTEXITCODE -or $changes) { throw 'DeskBox working tree must be clean' }
+          $patch = (Resolve-Path patches/deskbox.patch).Path
+          Push-Location $deskboxDir
+          try {
+            if ((dotnet --version) -ne '10.0.404') { throw "Unexpected .NET SDK: $(dotnet --version)" }
+            rustup show
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            git apply --check $patch
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            git apply $patch
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            git -c user.name=CI -c user.email=ci@weidingyi.local commit -am "undef: managed tray hide"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $changes = git status --porcelain
+            if ($LASTEXITCODE -or $changes) { throw 'DeskBox working tree must be clean' }
+          } finally { Pop-Location }
 
       - name: Publish DeskBox Native AOT
-        working-directory: upstream/deskbox
         shell: pwsh
-        run: .\scripts\publish-aot-retail.ps1 -Platform x64
+        run: |
+          $deskboxDir = Join-Path $env:RUNNER_TEMP 'db'
+          Push-Location $deskboxDir
+          try {
+            .\scripts\publish-aot-retail.ps1 -Platform x64
+          } finally { Pop-Location }
 
       - name: Stage DeskBox and package the QuickJS widget
         run: |
-          $publish = 'upstream/deskbox/.artifacts/aot-retail/win-x64/publish'
+          $deskboxDir = Join-Path $env:RUNNER_TEMP 'db'
+          $publish = Join-Path $deskboxDir '.artifacts/aot-retail/win-x64/publish'
           if (!(Test-Path "$publish/DeskBox.exe" -PathType Leaf)) { throw 'Missing AOT output' }
           New-Item -ItemType Directory engine-deskbox
           Copy-Item "$publish/*" engine-deskbox/ -Recurse -Exclude '*.pdb'
-          Copy-Item upstream/deskbox/LICENSE, upstream/deskbox/LICENSING.md engine-deskbox/
+          Get-ChildItem engine-deskbox -Recurse -File -Filter '*.pdb' | Remove-Item -Force
+          Copy-Item "$deskboxDir/LICENSE", "$deskboxDir/LICENSING.md" engine-deskbox/
           Compress-Archive -Path integrations/deskbox/weidingyi-workbench/* -DestinationPath widget.zip
           $zip = [IO.Compression.ZipFile]::OpenRead("$PWD/widget.zip")
           try {

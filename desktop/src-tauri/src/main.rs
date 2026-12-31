@@ -130,7 +130,7 @@ fn setup(app: &mut tauri::App) -> Result<()> {
             };
             let message = HSTRING::from(format!("未能启动本机网关。\n{err}"));
             unsafe {
-                let _ = MessageBoxW(None, &message, w!("未定义"), MB_ICONERROR);
+                let _ = MessageBoxW(None, &message, w!("Undef"), MB_ICONERROR);
             }
             app.handle().exit(1);
             return Ok(());
@@ -150,22 +150,22 @@ fn setup(app: &mut tauri::App) -> Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &item("open", "打开「未定义」主工作台")?,
+            &item("open", "打开 Undef 主工作台")?,
             &item("island", "灵动岛：启动 / 停用")?,
             &item("preferences", "灵动岛：插件商店与偏好设置…")?,
             &item("boxes", "桌面盒子：显示 / 隐藏")?,
             &item("new", "桌面盒子：新建文件夹映射…")?,
             &item("settings", "桌面盒子：设置与小组件工坊…")?,
-            &item("widget", "安装「未定义 AI」桌面小组件")?,
+            &item("widget", "安装 Undef AI 桌面小组件")?,
             &auto,
             &item("update", "检查更新…")?,
-            &item("quit", "退出 未定义")?,
+            &item("quit", "退出 Undef")?,
         ],
     )?;
     app.manage(auto);
     TrayIconBuilder::new()
         .icon(app.default_window_icon().unwrap().clone())
-        .tooltip("未定义")
+        .tooltip("Undef")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|t, e| {
@@ -214,7 +214,7 @@ fn setup(app: &mut tauri::App) -> Result<()> {
     let url = "http://127.0.0.1:4318/".parse()?;
     let main = WebviewWindowBuilder::new(h, "main", WebviewUrl::External(url))
         .on_navigation(|u| u.origin().ascii_serialization() == "http://127.0.0.1:4318")
-        .title("未定义")
+        .title("Undef")
         .visible(false)
         .focused(false)
         .inner_size(1200., 800.)
@@ -262,7 +262,7 @@ fn main() {
         .setup(setup);
     let app = builder
         .build(tauri::generate_context!())
-        .expect("无法初始化未定义");
+        .expect("无法初始化 Undef");
     app.run(|app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             shutdown(app);

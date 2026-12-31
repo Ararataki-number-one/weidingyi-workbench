@@ -273,7 +273,7 @@ private fun UpgradeCard(h: ConnectionManager) {
                 )
             }
         }
-        Hint("未定义 v${BuildConfig.VERSION_NAME}")
+        Hint("Undef v${BuildConfig.VERSION_NAME}")
         if (info != null && info.notes.isNotBlank()) {
             HorizontalDivider(color = p.line)
             Text("更新日志", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -289,7 +289,7 @@ private fun UpgradeCard(h: ConnectionManager) {
                 ready != null -> {
                     Text("安装包已就绪", color = p.good)
                     if (state.needsPermission) {
-                        Text("请在系统设置中允许「未定义」安装应用后，返回点击「立即安装」", color = p.warn)
+                        Text("请在系统设置中允许 Undef 安装应用后，返回点击「立即安装」", color = p.warn)
                     }
                     Button({ install(ready) }, Modifier.fillMaxWidth(), enabled = !state.checking) {
                         Text("立即安装 v${info.latestVersion}")

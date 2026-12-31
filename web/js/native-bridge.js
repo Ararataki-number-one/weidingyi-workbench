@@ -153,13 +153,13 @@ export function controls(main) {
         <button type="button" class="action" data-command="toggle_deskboxes" disabled>显隐桌面盒</button>
         <button type="button" class="action" data-command="new_deskbox_folder" disabled>新建文件夹盒</button>
         <button type="button" class="action" data-command="open_deskbox_settings" disabled>打开 DeskBox 设置</button>
-        <button type="button" class="action" data-command="install_deskbox_widget" disabled>安装未定义 AI 小组件</button>
+        <button type="button" class="action" data-command="install_deskbox_widget" disabled>安装 Undef AI 小组件</button>
       </div>
-      <small data-missing-widget hidden>当前安装包未包含「未定义 AI」小组件。</small>
+      <small data-missing-widget hidden>当前安装包未包含 Undef AI 小组件。</small>
     </div>
     <label class="row" style="border-top:1px solid var(--line);padding-top:14px">
       <span><strong>开机静默自启</strong><br>
-        <small>登录 Windows 后，未定义会在后台启动 Hub 和已开启的原生引擎。</small>
+        <small>登录 Windows 后，Undef 会在后台启动 Hub 和已开启的原生引擎。</small>
       </span>
       <input type="checkbox" name="auto" disabled>
     </label>`;

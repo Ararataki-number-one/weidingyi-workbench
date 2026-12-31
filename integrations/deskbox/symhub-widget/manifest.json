@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "weidingyi.workbench",
-  "name": "未定义 · AI 控制台",
+  "name": "Undef · AI 控制台",
   "version": "1.0.0",
-  "author": "未定义",
+  "author": "Undef",
   "description": "实时查看 Codex/Antigravity 活跃状态、网速负载并一键派发任务",
   "capabilities": ["http-and-rss-feeds", "script-sandbox", "interactive-http"],
   "defaultSize": { "width": 370, "height": 360 },
@@ -13,7 +13,7 @@
     { "id": "overview", "type": "httpJson", "url": "http://127.0.0.1:4318/api/overview", "intervalMs": 20000 }
   ],
   "script": { "entry": "logic.js", "tickIntervalMs": 0 },
-  "capsule": { "title": "未定义", "summary": "${$computed.activity}" },
+  "capsule": { "title": "Undef", "summary": "${$computed.activity}" },
   "root": "panel",
   "elements": {
     "panel": {
@@ -38,7 +38,7 @@
     "links": { "type": "Grid", "columns": "*,*", "spacing": 8, "children": ["refresh", "open"] },
     "refresh": { "type": "Button", "column": 0, "text": "刷新状态", "onClick": { "type": "source.refresh" } },
     "open": {
-      "type": "Button", "column": 1, "text": "打开未定义",
+      "type": "Button", "column": 1, "text": "打开 Undef",
       "onClick": { "type": "url.open", "url": "http://127.0.0.1:4318/" }
     }
   }

@@ -1,4 +1,4 @@
-# 未定义 · Windows 接入
+# Undef · Windows 接入
 
 在工作台仓库根目录解压。压缩包不含现有的三个业务 JS 文件或后端配置文件。先用 Node.js 24+ 检查再应用，GitHub Actions 会在临时检出目录自动执行接入。
 

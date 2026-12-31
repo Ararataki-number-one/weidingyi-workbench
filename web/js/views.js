@@ -158,7 +158,7 @@ export function inspector() {
   }
 <section class="stack computer"><h3>${icon('screen', 17)} 当前电脑</h3>${machineArt()}<div class="center"><b data-host></b><small data-platform></small></div><div id="hardware"></div>${go('remote', '查看电脑详情')}</section>
 <section class="stack"><h3>${icon('phone', 17)} 手机配对</h3>${pairing()}</section>
-<section class="stack"><h3>${icon('pulse', 17)} 服务连接</h3><div class="row">未定义 Hub ${status(s.connected ? '在线' : '连接中', s.connected ? 'good' : 'sub')}</div>
+<section class="stack"><h3>${icon('pulse', 17)} 服务连接</h3><div class="row">Undef Hub ${status(s.connected ? '在线' : '连接中', s.connected ? 'good' : 'sub')}</div>
 <div class="row">外网 HTTPS 隧道 ${serviceStatus(s.health.tunnel, '未开启')}</div><div class="row">MeshCentral ${serviceStatus(s.health.meshcentral, '未运行')}</div>
 <div class="row">Antigravity ${status(s.ag?.connected ? '已连接' : s.ag?.configured ? '离线' : '未配置', s.ag?.connected ? 'good' : 'sub')}</div></section>`;
   paintHardware();

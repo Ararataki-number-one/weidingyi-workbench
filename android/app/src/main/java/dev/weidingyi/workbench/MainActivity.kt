@@ -244,7 +244,7 @@ private fun ShareActions(text: String) {
     }
     AlertDialog(
         onDismissRequest = { if (!saving) close() },
-        title = { Text("分享到未定义") },
+        title = { Text("分享到 Undef") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(text, color = p.sub, maxLines = 3)

@@ -79,7 +79,7 @@ fun PairingScreen(previous: ConnectionManager?) {
     }
     Page {
         Spacer(Modifier.height(24.dp))
-        Text("未定义", fontSize = 36.sp, fontWeight = FontWeight.Bold)
+        Text("Undef", fontSize = 36.sp, fontWeight = FontWeight.Bold)
         Hint("个人工作台  /  连接电脑")
         Bento {
             Heading("与电脑配对")

@@ -243,7 +243,7 @@ impl Engines {
 
     fn install_widget(&mut self) -> Result<()> {
         if !self.widget.is_file() {
-            return Err("安装包未包含「未定义 AI」桌面小组件".into());
+            return Err("安装包未包含 Undef AI 桌面小组件".into());
         }
         let file = self.widget.canonicalize().map_err(|e| e.to_string())?;
         let file = file.to_str().ok_or("小组件路径无效")?;

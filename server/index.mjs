@@ -421,7 +421,7 @@ export function createServer(options = {}) {
         case '/api/updater/status': return reply(updater.getDownloadState());
         case '/api/updater/download': return updater.proxyAssetDownload(req, res, query.get('asset'));
         case '/api/health':
-          return reply({ version: pkg.version, name: '未定义', uptime: (Date.now() - started) / 1000,
+          return reply({ version: pkg.version, name: 'Undef', uptime: (Date.now() - started) / 1000,
             auth: { local: access.local, authenticated: access.allowed }, urls: urls(),
             tunnel: tunnel.status(), meshcentral: meshcentral.status() });
         case '/api/tunnel/status': return reply(tunnel.status());
@@ -666,12 +666,12 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const server = createServer();
   const { port, host } = server.hub.config;
   server.once('error', error => {
-    console.error('未定义工作台启动失败:', error.message);
+    console.error('Undef 工作台启动失败:', error.message);
     server.close();
     process.exitCode = 1;
   });
   server.listen(port, host, () => {
-    console.log('未定义 Workbench ' + pkg.version + ' listening on ' + host + ':' + server.address().port);
+    console.log('Undef Workbench ' + pkg.version + ' listening on ' + host + ':' + server.address().port);
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close());
 }

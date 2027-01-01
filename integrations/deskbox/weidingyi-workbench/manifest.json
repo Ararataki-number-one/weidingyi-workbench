@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "id": "weidingyi.workbench",
   "name": "Undef · AI 工作台",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "author": "Undef",
   "description": "查看本机状态，向 Codex 或 Antigravity 发送任务。最近会话标题默认隐藏，点击后临时显示约 30 秒。",
   "capabilities": ["http-and-rss-feeds", "script-sandbox", "interactive-http"],
-  "minSize": { "width": 340, "height": 340 },
-  "defaultSize": { "width": 380, "height": 360 },
+  "minSize": { "width": 350, "height": 390 },
+  "defaultSize": { "width": 390, "height": 420 },
   "state": { "draft": "" },
   "sources": [
     { "id": "overview", "type": "httpJson", "url": "http://127.0.0.1:4318/api/widgets/overview", "intervalMs": 15000 }
@@ -17,21 +17,22 @@
     "title": "Undef",
     "summary": "${$computed.activity}",
     "badge": "${$computed.tunnel}",
-    "badgeIsWarning": "${$computed.tone == 'warning'}"
+    "badgeIsWarning": "${$computed.tone != 'emerald'}"
   },
   "root": "panel",
   "elements": {
     "panel": {
       "type": "Stack", "spacing": 8, "padding": "14,12,14,12",
-      "children": ["heading", "metrics", "previewHint", "sessions", "divider", "draft", "dispatch", "result", "links"]
+      "children": ["heading", "metrics", "previewHint", "sessions", "divider", "draft", "dispatch", "quick", "result", "links"]
     },
-    "heading": { "type": "Grid", "columns": "*,Auto", "spacing": 6, "children": ["activity", "tunnel"] },
+    "heading": { "type": "Grid", "columns": "*,Auto,Auto", "spacing": 6, "children": ["activity", "jobs", "tunnel"] },
     "activity": {
       "type": "Text", "column": 0, "style": "bodyStrong", "verticalAlignment": "center",
-      "text": "${$computed.activity}"
+      "text": "${$computed.active}"
     },
+    "jobs": { "type": "Badge", "column": 1, "variant": "pill", "tone": "${$computed.jobTone}", "text": "${$computed.jobs}" },
     "tunnel": {
-      "type": "Badge", "column": 1, "variant": "pill",
+      "type": "Badge", "column": 2, "variant": "pill",
       "tone": "${$computed.tone}", "text": "${$computed.tunnel}"
     },
     "metrics": {
@@ -66,6 +67,15 @@
       "type": "Button", "column": 1, "text": "发给 Antigravity",
       "enabled": "${!$computed.sendId}", "horizontalAlignment": "stretch",
       "onClick": { "type": "script.run", "fn": "sendAntigravity" }
+    },
+    "quick": { "type": "Grid", "columns": "Auto,*", "spacing": 8, "children": ["clipboard", "shortcut"] },
+    "clipboard": {
+      "type": "Button", "column": 0, "text": "剪贴板发 Codex", "enabled": "${!$computed.sendId}",
+      "tooltip": "立即将本机剪贴板文本发给 Codex", "onClick": { "type": "script.run", "fn": "sendClipboard" }
+    },
+    "shortcut": {
+      "type": "Text", "column": 1, "style": "caption", "verticalAlignment": "center",
+      "color": "secondary", "text": "Alt + Space · 工作台"
     },
     "result": { "type": "Text", "text": "${$computed.result}", "style": "caption", "maxLines": 2 },
     "links": { "type": "Grid", "columns": "*,*,*", "spacing": 6, "children": ["refresh", "preview", "open"] },

@@ -99,8 +99,68 @@ export function followMaterial() {
 }
 let revision = 0;
 function refreshStatus() {
+  document.querySelector('.engine-hub')?.dispatchEvent(new Event('engine-status'));
   const card = $('#native-controls');
   if (card) status(card).catch(fail);
+}
+
+export const desktopStatus = () => invoke('desktop_status');
+export const installDeskboxWidget = (widgetId = 'workbench') =>
+  invoke('install_deskbox_widget', { widgetId });
+
+// Only mounted in the desktop webview. Both hubs use delegated controls
+// so a refreshed widget list can reuse the same native status.
+export function bindEngine(root, engine, reload) {
+  if (!root.isConnected) return;
+  let running, busy = false, ticket = 0;
+  const island = engine === 'island';
+  const commands = new Map([
+    ['power', () => island ? invoke('toggle_island') : invoke('set_deskbox_running', { enabled: !running })],
+    ['preferences', () => invoke('open_island_preferences')],
+    ['visibility', () => invoke('toggle_deskboxes')],
+    ['folder', () => invoke('new_deskbox_folder')],
+    ['settings', () => invoke('open_deskbox_settings')],
+    ['install', button => installDeskboxWidget(button.dataset.widget)],
+  ]);
+  const badge = $('[data-engine-status]', root);
+  async function refresh() {
+    const id = ++ticket;
+    try {
+      const info = await desktopStatus();
+      if (ticket !== id || !root.isConnected) return;
+      running = island ? info.island : info.boxes;
+      const missing = !running && info[engine + 'Installed'] === false;
+      badge.textContent = running ? '运行中' : missing ? '未安装' : '已停止';
+      badge.classList.toggle('is-live', !!running);
+      $('[data-native="power"]', root).textContent = (running ? '停用' : '启动') + (island ? '灵动岛' : '引擎');
+      root.dataset.engineReady = String(!missing);
+    } catch (err) {
+      if (ticket !== id) return;
+      badge.textContent = '引擎状态不可用';
+      badge.classList.remove('is-live');
+      root.dataset.engineReady = 'false';
+      fail(err);
+    }
+  }
+  root.addEventListener('engine-status', refresh);
+  root.addEventListener('click', async e => {
+    const button = e.target.closest('[data-native]');
+    if (!button || busy || root.dataset.engineReady !== 'true') return;
+    busy = true;
+    root.classList.add('engine-busy');
+    try {
+      await commands.get(button.dataset.native)(button);
+      if (button.dataset.native === 'install') toast('已提交导入，请在格子工坊确认放到桌面');
+      if (root.isConnected) reload?.();
+    } catch (err) {
+      fail(err);
+    } finally {
+      await refresh();
+      root.classList.remove('engine-busy');
+      busy = false;
+    }
+  });
+  refresh();
 }
 
 async function status(card) {

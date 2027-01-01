@@ -13,9 +13,17 @@ const library = 'desktop/src-tauri/engines/island/lua51.dll';
 test('Island plugin uses the managed activity channel and existing workbench hash routes', () => {
   assert.match(plugin, /^@id weidingyi-island\r?$/m);
   assert.match(plugin, /^@api 1\r?$/m);
+  assert.match(plugin, /^@version 0\.5\.0\r?$/m);
+  assert.match(plugin, /^@min_host 0\.4\.15\r?$/m);
+  for (const [key, label] of [['show_sessions', '展开卡显示活跃会话'],
+    ['alert_on_finish', 'AI 任务完成/异常时弹出灵动岛提醒']]) {
+    assert.ok(plugin.replaceAll('\r', '').includes('[' + key + ']\ntype = "toggle"\ndefault = true\nlabel = "' + label + '"'));
+  }
+  assert.match(plugin, /\[alerts\]\s+kind = "alert"\s+label = "Undef · AI 任务提醒"\s+==\/Channels==/);
+  assert.doesNotMatch(plugin, /\b(?:loadstring|dofile|loadfile)\s*\(/);
   assert.match(plugin, /\[default\]\s+kind = "activity"\s+label = "[^"]+"\s+resident = "always"/);
   const routes = [...plugin.matchAll(/shortcut\("([a-z]+)",/g)].map(match => match[1]);
-  assert.deepEqual(routes, ['overview', 'ai', 'remote', 'settings']);
+  assert.deepEqual(routes, ['ai', 'overview', 'desktop', 'island', 'remote']);
   const views = source('web/js/views.js').match(/export const views = \{([^}]+)\}/)[1];
   for (const route of routes) assert.match(views, new RegExp('\\b' + route + ':'));
   assert.match(source('web/js/app.js'), /location\.hash\.slice\(1\)\.split\('\/'\)/);

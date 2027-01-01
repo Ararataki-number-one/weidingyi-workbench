@@ -63,6 +63,7 @@ pub struct EnginePaths {
     pub island_plugins_dir: PathBuf,
     pub deskbox_exe: PathBuf,
     pub deskbox_widget_pkg: PathBuf,
+    pub deskbox_telemetry_pkg: PathBuf,
 }
 
 pub fn discover_engine_root(base: &Path) -> Option<PathBuf> {
@@ -86,6 +87,7 @@ pub fn discover_engines(root: &Path) -> EnginePaths {
         island_plugins_dir: root.join("island/bundled-plugins"),
         deskbox_exe: root.join("deskbox/DeskBox.exe"),
         deskbox_widget_pkg: root.join("deskbox/weidingyi-workbench.dbxwidget"),
+        deskbox_telemetry_pkg: root.join("deskbox/weidingyi-telemetry.dbxwidget"),
     }
 }
 
@@ -218,6 +220,9 @@ mod tests {
             assert!(!paths.deskbox_widget_pkg.is_file());
             std::fs::write(root.join("deskbox/weidingyi-workbench.dbxwidget"), b"").unwrap();
             assert!(paths.deskbox_widget_pkg.is_file());
+            assert!(!paths.deskbox_telemetry_pkg.is_file());
+            std::fs::write(root.join("deskbox/weidingyi-telemetry.dbxwidget"), b"").unwrap();
+            assert!(paths.deskbox_telemetry_pkg.is_file());
         });
     }
 

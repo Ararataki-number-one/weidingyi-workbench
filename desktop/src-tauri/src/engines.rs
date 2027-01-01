@@ -208,6 +208,7 @@ pub struct Engines {
     island: Engine,
     deskbox: Engine,
     widget: PathBuf,
+    telemetry: PathBuf,
 }
 
 impl Engines {
@@ -227,6 +228,7 @@ impl Engines {
             island: Engine::new(paths.island_exe, Some(paths.island_plugins_dir)),
             deskbox: Engine::new(paths.deskbox_exe, None),
             widget: paths.deskbox_widget_pkg,
+            telemetry: paths.deskbox_telemetry_pkg,
         };
         let layout = hub::get("state/desktop").unwrap_or_default();
         for (key, engine) in [
@@ -259,15 +261,23 @@ impl Engines {
             "boxes": states.deskbox.running,
             "deskboxInstalled": states.deskbox.installed,
             "widgetPackaged": states.widget_packaged,
+            "deskboxWidgets": {
+                "workbench": states.widget_packaged,
+                "telemetry": self.telemetry.is_file(),
+            },
             "auto": auto,
         })
     }
 
-    fn install_widget(&mut self) -> Result<()> {
-        if !self.widget.is_file() {
-            return Err("安装包未包含 Undef AI 桌面小组件".into());
+    fn install_widget(&mut self, widget: Widget) -> Result<()> {
+        let package = match widget {
+            Widget::Workbench => &self.widget,
+            Widget::Telemetry => &self.telemetry,
+        };
+        if !package.is_file() {
+            return Err("安装包未包含所选 Undef 桌面小组件".into());
         }
-        let file = self.widget.canonicalize().map_err(|e| e.to_string())?;
+        let file = package.canonicalize().map_err(|e| e.to_string())?;
         let file = file.to_str().ok_or("小组件路径无效")?;
         let file = file.strip_prefix(r"\\?\").unwrap_or(file);
         let mut uri = tauri::Url::parse("deskbox://install-widget").map_err(|e| e.to_string())?;
@@ -325,6 +335,12 @@ pub async fn save_desktop(app: AppHandle, patch: Value) -> Result<Value> {
 }
 
 #[derive(Clone, Copy)]
+pub enum Widget {
+    Workbench,
+    Telemetry,
+}
+
+#[derive(Clone, Copy)]
 pub enum Action {
     ToggleIsland,
     Preferences,
@@ -333,7 +349,10 @@ pub enum Action {
     SetDeskbox(bool),
     Settings,
     NewFolder,
-    InstallWidget,
+    InstallWidget(Widget),
+    NewWidget,
+    OpenStorage,
+    Studio,
 }
 
 pub async fn run(app: AppHandle, action: Action) -> Result<()> {
@@ -361,7 +380,10 @@ pub async fn run(app: AppHandle, action: Action) -> Result<()> {
                 }
                 Action::Settings => engines.deskbox.activate(Some("--open-settings")),
                 Action::NewFolder => engines.deskbox.activate(Some("--new-folder-mapping")),
-                Action::InstallWidget => engines.install_widget(),
+                Action::InstallWidget(widget) => engines.install_widget(widget),
+                Action::NewWidget => engines.deskbox.activate(Some("--new-widget")),
+                Action::OpenStorage => engines.deskbox.activate(Some("--open-storage")),
+                Action::Studio => engines.deskbox.activate(Some("deskbox://studio")),
             };
             result?;
             if !patch.is_null() {
@@ -414,8 +436,27 @@ pub async fn new_deskbox_folder(app: AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-pub async fn install_deskbox_widget(app: AppHandle) -> Result<()> {
-    run(app, Action::InstallWidget).await
+pub async fn install_deskbox_widget(app: AppHandle, widget_id: Option<String>) -> Result<()> {
+    let widget = match widget_id.as_deref() {
+        None | Some("workbench") => Widget::Workbench,
+        Some("telemetry") => Widget::Telemetry,
+        _ => return Err("未知的 DeskBox 小组件".into()),
+    };
+    run(app, Action::InstallWidget(widget)).await
+}
+
+#[tauri::command]
+pub async fn deskbox_command(app: AppHandle, action: String) -> Result<()> {
+    let action = match action.as_str() {
+        "studio" => Action::Studio,
+        "new-widget" => Action::NewWidget,
+        "open-storage" => Action::OpenStorage,
+        "open-settings" => Action::Settings,
+        "new-folder-mapping" => Action::NewFolder,
+        "toggle-widgets" => Action::ToggleBoxes,
+        _ => return Err("未知的 DeskBox 操作".into()),
+    };
+    run(app, action).await
 }
 
 #[tauri::command]

@@ -4,8 +4,8 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const provider = 'antigravity';
-const setup = 'For live sending, start Antigravity and configure antigravity.lsAddress and antigravity.csrfToken in SymHub, or set ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN.';
-const unavailable = 'ConversationService is unavailable. Local transcripts are still readable. ' + setup;
+const setup = '本地会话记录可直接浏览；如需从 Undef 实时向 Antigravity 发送消息，请在「机房与设置」配置本机 Antigravity 服务地址与 CSRF Token。';
+const unavailable = 'Antigravity 服务暂时不可用。' + setup;
 const badRequest = message => Object.assign(new Error(message), { statusCode: 400 });
 const asText = value => typeof value === 'string' ? value.trim() : '';
 const snippet = (value, length) => value.replace(/\s+/g, ' ').trim().slice(0, length);
@@ -123,8 +123,9 @@ export function createAntigravityAdapter({
   const cache = new Map();
   const pending = new Map();
   const controller = new AbortController();
+  const sending = new Map();
   let closed = false;
-  let connection = { connected: false, message: 'Connection not checked yet.' };
+  let connection = { connected: false, message: '尚未检查 Antigravity 连接。' };
   let titles = new Map(), titleVersion;
 
   // Opening the optional database is synchronous. Re-read it only when its
@@ -151,7 +152,7 @@ export function createAntigravityAdapter({
     return credentials() ? { configured: true, ...connection } : { configured: false, connected: false, message: setup };
   }
 
-  async function request(method, payload) {
+  async function request(method, payload, signal = controller.signal) {
     const options = credentials();
     if (!options) throw Object.assign(new Error(setup), { statusCode: 503 });
     try {
@@ -167,14 +168,16 @@ export function createAntigravityAdapter({
           'x-antigravity-csrf-token': token,
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(method === 'ListConversations' ? 2500 : 15000)]),
+        signal: AbortSignal.any([controller.signal, signal, AbortSignal.timeout(method === 'ListConversations' ? 2500 : 15000)]),
       });
       if (!response.ok) throw new Error();
       const data = await response.json();
-      connection = { connected: true, message: 'Connected to ConversationService.' };
+      signal.throwIfAborted();
+      connection = { connected: true, message: '已连接 Antigravity 服务。' };
       return data;
     } catch {
       // Do not echo server bodies, request headers or credential-bearing errors.
+      signal.throwIfAborted();
       connection = { connected: false, message: unavailable };
       throw Object.assign(new Error(unavailable), { statusCode: 503 });
     }
@@ -199,9 +202,9 @@ export function createAntigravityAdapter({
     return byId;
   }
 
-  function createConversation({ title, model, prompt, tags }) {
+  function createConversation({ title, model, prompt, tags }, signal) {
     if (!asText(prompt)) throw badRequest('A text prompt is required.');
-    return request('CreateConversation', { title, model, prompt: [{ text: prompt }], tags });
+    return request('CreateConversation', { title, model, prompt: [{ text: prompt }], tags }, signal);
   }
 
   function updateConversation({ conversationId, annotations }) {
@@ -296,16 +299,22 @@ export function createAntigravityAdapter({
       }
     }
     const job = db?.createJob({ provider, sessionId: conversationId, prompt, status: 'running' });
-    if (job) emit('ai_job_update', job);
+    const pending = new AbortController();
+    if (job) {
+      sending.set(job.id, pending);
+      emit('ai_job_update', job);
+    }
     let id, error;
     try {
-      const result = await createConversation({ title: effectiveTitle, model, prompt: effectivePrompt, tags });
+      const result = await createConversation({ title: effectiveTitle, model, prompt: effectivePrompt, tags }, pending.signal);
       id = result?.conversationId || result?.conversation?.conversationId || result?.conversation?.id || result?.id;
       if (typeof id !== 'string' || !id) error = 'ConversationService returned no conversation id. Check Antigravity before retrying.';
     } catch {
-      error = unavailable;
+      error = pending.signal.aborted ? '已中止本机发送请求，请在 Antigravity 核实是否已接收。' : unavailable;
+    } finally {
+      if (job) sending.delete(job.id);
     }
-    const status = error ? 'failed' : 'completed';
+    const status = error ? (pending.signal.aborted ? 'cancelled' : 'failed') : 'completed';
     if (job && !closed) emit('ai_job_update', db.updateJob(job.id, error ? { status, error } : {
       status, sessionId: id, output: 'Created Antigravity conversation ' + id,
     }));
@@ -324,12 +333,22 @@ export function createAntigravityAdapter({
     };
   }
 
+  function cancelJob(id) {
+    const job = db?.getJob(id);
+    if (!job) throw Object.assign(new Error('Job not found'), { statusCode: 404 });
+    if (job.status !== 'running') return { ok: true, status: job.status, alreadyFinished: true };
+    const pending = sending.get(id);
+    if (!pending) throw Object.assign(new Error('没有可中止的本机发送请求'), { statusCode: 409 });
+    pending.abort();
+    return { ok: true, status: 'cancelled' };
+  }
+
   function close() {
     closed = true;
     controller.abort();
   }
   return {
-    listSessions, getSession, sendMessage, smokeTest, close,
+    listSessions, getSession, sendMessage, cancelJob, smokeTest, close,
     listLiveConversations, createConversation, updateConversation, connectionStatus,
   };
 }

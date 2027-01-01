@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "weidingyi.telemetry",
+  "name": "Undef · 算力与 7 日 Token",
+  "version": "0.5.0",
+  "author": "Undef",
+  "description": "今日用量、近 7 日累计 Token 与本机实时负载",
+  "capabilities": ["http-and-rss-feeds", "script-sandbox"],
+  "minSize": { "width": 340, "height": 360 },
+  "defaultSize": { "width": 380, "height": 400 },
+  "state": {},
+  "sources": [
+    { "id": "telemetry", "type": "httpJson", "url": "http://127.0.0.1:4318/api/widgets/telemetry", "intervalMs": 15000 }
+  ],
+  "script": { "entry": "logic.js", "tickIntervalMs": 0 },
+  "capsule": {
+    "title": "今日 ${$computed.today} Token",
+    "summary": "CPU ${$computed.cpuText}",
+    "badge": "${$computed.tunnel}",
+    "badgeIsWarning": "${$computed.tunnelTone != 'emerald'}"
+  },
+  "root": "panel",
+  "elements": {
+    "panel": {
+      "type": "Stack", "spacing": 9, "padding": "14,12,14,12",
+      "children": ["today", "week", "divider", "cpu", "ram", "gpu", "network", "services", "actions"]
+    },
+    "today": { "type": "Text", "style": "bodyStrong", "text": "今日 ${$computed.today} Token  ·  ≈ ${$computed.usd} USD" },
+    "week": { "type": "Text", "color": "secondary", "text": "近 7 日累计  ${$computed.week} Token" },
+    "divider": { "type": "Divider" },
+    "cpu": { "type": "Grid", "columns": "Auto,*,Auto", "spacing": 8, "children": ["cpuName", "cpuBar", "cpuText"] },
+    "cpuName": { "type": "Text", "column": 0, "style": "mono", "text": "CPU" },
+    "cpuBar": { "type": "ProgressBar", "column": 1, "verticalAlignment": "center", "value": "${$computed.cpu}", "max": 100, "color": "accent" },
+    "cpuText": { "type": "Text", "column": 2, "style": "mono", "text": "${$computed.cpuText}" },
+    "ram": { "type": "Grid", "columns": "Auto,*,Auto", "spacing": 8, "children": ["ramName", "ramBar", "ramText"] },
+    "ramName": { "type": "Text", "column": 0, "style": "mono", "text": "RAM" },
+    "ramBar": { "type": "ProgressBar", "column": 1, "verticalAlignment": "center", "value": "${$computed.ram}", "max": 100, "color": "accent" },
+    "ramText": { "type": "Text", "column": 2, "style": "mono", "text": "${$computed.ramText}" },
+    "gpu": { "type": "Grid", "columns": "Auto,*,Auto", "spacing": 8, "children": ["gpuName", "gpuBar", "gpuText"] },
+    "gpuName": { "type": "Text", "column": 0, "style": "mono", "text": "GPU" },
+    "gpuBar": { "type": "ProgressBar", "column": 1, "verticalAlignment": "center", "value": "${$computed.gpu}", "max": 100, "color": "accent" },
+    "gpuText": { "type": "Text", "column": 2, "style": "mono", "text": "${$computed.gpuText}" },
+    "network": { "type": "Text", "style": "mono", "text": "${$computed.network}" },
+    "services": { "type": "Grid", "columns": "*,*", "spacing": 6, "children": ["tunnel", "mesh"] },
+    "tunnel": { "type": "Badge", "column": 0, "variant": "pill", "text": "${$computed.tunnel}", "tone": "${$computed.tunnelTone}" },
+    "mesh": { "type": "Badge", "column": 1, "variant": "pill", "text": "${$computed.mesh}", "tone": "${$computed.meshTone}" },
+    "actions": { "type": "Grid", "columns": "*,*,*", "spacing": 6, "children": ["refresh", "remote", "settings"] },
+    "refresh": {
+      "type": "Button", "column": 0, "text": "刷新", "horizontalAlignment": "stretch",
+      "onClick": { "type": "source.refresh", "targetId": "telemetry" }
+    },
+    "remote": {
+      "type": "Button", "column": 1, "text": "远程控屏", "horizontalAlignment": "stretch",
+      "onClick": { "type": "url.open", "url": "http://127.0.0.1:4318/#remote" }
+    },
+    "settings": {
+      "type": "Button", "column": 2, "text": "机房设置", "horizontalAlignment": "stretch",
+      "onClick": { "type": "url.open", "url": "http://127.0.0.1:4318/#settings" }
+    }
+  }
+}

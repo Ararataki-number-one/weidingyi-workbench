@@ -15,6 +15,9 @@ import { createSystemAdapter } from './adapters/system.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { bounded, createRemoteAdapter } from './adapters/remote.mjs';
 import { createDeskboxAdapter } from './adapters/deskbox.mjs';
+import { createNativeDeskboxAdapter } from './adapters/native-deskbox.mjs';
+import { createNativeIslandAdapter } from './adapters/native-island.mjs';
+import { DatabaseSync } from 'node:sqlite';
 import { createUpstreamAdapter } from './adapters/upstream.mjs';
 import { createTunnelAdapter } from './adapters/tunnel.mjs';
 import { createMeshCentralAdapter } from './adapters/meshcentral.mjs';
@@ -222,6 +225,8 @@ export function createServer(options = {}) {
   };
   const system = createSystemAdapter({ config, getPort, background });
   const deskbox = createDeskboxAdapter({ config, saveConfig });
+  const nativeIsland = createNativeIslandAdapter({ fetchImpl: options.fetchImpl, ...options.nativeIsland });
+  const nativeDeskbox = createNativeDeskboxAdapter({ historyDir: dataDir, ...options.nativeDeskbox });
   const remote = createRemoteAdapter({ mockWorker: options.mockWorker, config, deskbox, db, getPort });
   const codex = createCodexAdapter({ ...options, config, db, emit });
   const media = createMediaAdapter(options);
@@ -310,11 +315,16 @@ export function createServer(options = {}) {
 
   let summaries = [], refreshing, lastRefresh = 0;
   const byTime = (a, b) => b.updatedAt.localeCompare(a.updatedAt);
+  function combine(groups) {
+    const rows = groups.flat().sort(byTime);
+    Object.defineProperty(rows, 'hiddenSubagents', { value: groups[0].hiddenSubagents ?? 0 });
+    return rows;
+  }
   function refreshSessions(maxAge = 0) {
     if (Date.now() - lastRefresh < maxAge) return Promise.resolve(summaries);
     refreshing ??= Promise.all([...providers.values()].map(adapter => adapter.listSessions()))
       .then(groups => {
-        summaries = groups.flat().sort(byTime);
+        summaries = combine(groups);
         lastRefresh = Date.now();
         if (clients.size && !closed) emit('island_update', island());
         return summaries;
@@ -336,6 +346,39 @@ export function createServer(options = {}) {
       ...load, network,
       clipboard: { count: counts.clipboard, preview: counts.preview ?? '' },
     };
+  }
+  function widgetMetrics() {
+    const { gpu } = system.getMetrics();
+    const service = ({ ready, running }) => ({ ready: !!ready, running: !!running });
+    return { ...island(db.counts(), true),
+      gpu: { percent: gpu?.percent ?? null, available: Number.isFinite(gpu?.percent) },
+      tunnel: service(tunnel.status()), meshcentral: service(meshcentral.status()) };
+  }
+
+  // Project only the fields needed by the plugin. A completed long-running
+  // job or the oldest active one can be outside any recent listJobs page.
+  let feedDb, firstRunning, latestEvent;
+  function islandFeed() {
+    if (!feedDb) {
+      feedDb = new DatabaseSync(join(dataDir, 'symhub.sqlite'), { readOnly: true });
+      const jobs = "SELECT id,provider,session_id,status FROM ai_jobs WHERE provider IN ('codex','antigravity') AND ";
+      firstRunning = feedDb.prepare(jobs + "status='running' ORDER BY created_at,rowid LIMIT 1");
+      latestEvent = feedDb.prepare(jobs + "status IN ('completed','failed') AND updated_at BETWEEN ? AND ? ORDER BY updated_at DESC,rowid DESC LIMIT 1");
+    }
+    const now = Date.now();
+    const active = firstRunning.get();
+    const event = latestEvent.get(new Date(now - 60000).toISOString(), new Date(now).toISOString());
+    const short = text => [...String(text ?? '').slice(0, 512).replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
+      .trim().replace(/^#+\s*/, '')].slice(0, 36).join('');
+    const job = row => {
+      if (!row) return { id: '', provider: '', title: '' };
+      const session = summaries.find(s => s.id === row.session_id && s.provider === row.provider);
+      return { id: row.id, provider: row.provider, title: short(session?.title) || (row.provider === 'codex' ? 'Codex 任务' : 'Antigravity 任务') };
+    };
+    const sessions = summaries.filter(s => !s.isSubagent).slice(0, 4).map(({ id, provider, status, title }) =>
+      ({ id: id.slice(0, 128), provider, status, title: short(title) }));
+    // Each polling client deduplicates by the same stable job id.
+    return { ...widgetMetrics(), activeJob: job(active), sessions, lastEvent: { ...job(event), status: event?.status ?? '' } };
   }
   function overview() {
     const counts = db.counts();
@@ -445,6 +488,17 @@ export function createServer(options = {}) {
         case '/api/media/now-playing': return reply(await media.nowPlaying());
         case '/api/weather': return reply(await weather(Object.fromEntries(query)));
         case '/api/ai/usage/7d': return reply(await usage7d());
+        case '/api/native/island/state': return reply(await nativeIsland.getState());
+        case '/api/native/island/store': return reply(await nativeIsland.getStoreCatalog({ force: query.get('force') === '1' }));
+        case '/api/native/deskbox/state': return reply(await nativeDeskbox.getState());
+        case '/api/widgets/island-feed':
+          await refreshSessions(10000);
+          return reply(islandFeed());
+        case '/api/widgets/telemetry': {
+          const [{ todayTokens, weekTokens, estimatedUsd }] = await Promise.all([usage7d(), refreshSessions(10000)]);
+          const { ai, ...metrics } = widgetMetrics();
+          return reply({ todayTokens, weekTokens, estimatedUsd, ...metrics, activeAi: ai.active, runningJobs: ai.runningJobs });
+        }
         // Use a separate route. Older Hubs ignore unknown query parameters
         // and would otherwise return a full overview to the widget cache.
         case '/api/widgets/overview': {
@@ -461,16 +515,17 @@ export function createServer(options = {}) {
           const adapter = providers.get(provider);
           if (!adapter && provider !== 'all') fail(400, 'Unknown provider');
           let sessions;
-          if (adapter) sessions = await adapter.listSessions({ limit, q });
-          else if (!q && limit <= 80) sessions = await refreshSessions();
-          else sessions = (await Promise.all([...providers.values()].map(a => a.listSessions({ limit, q }))))
-            .flat().sort(byTime);
+          const includeSubagents = query.get('includeSubagents') === '1';
+          const filters = { limit, q, includeSubagents };
+          if (adapter) sessions = await adapter.listSessions(filters);
+          else if (!includeSubagents && !q && limit <= 80) sessions = await refreshSessions();
+          else sessions = combine(await Promise.all([...providers.values()].map(a => a.listSessions(filters))));
           const page = sessions.slice(0, limit);
           if (query.get('compact') === '1') {
             return reply({ sessions: page.map(({ id, provider, title, status, updatedAt }) =>
               ({ id, provider, title, status, updatedAt })) });
           }
-          return reply({ sessions: page, antigravity: antigravity.connectionStatus() });
+          return reply({ sessions: page, hiddenSubagents: sessions.hiddenSubagents ?? 0, antigravity: antigravity.connectionStatus() });
         }
         case '/api/ai/jobs': return reply({ jobs: db.listJobs(limitOf(query)) });
         case '/api/system/metrics': return reply(system.getMetrics());
@@ -522,13 +577,32 @@ export function createServer(options = {}) {
       return reply(await updater.downloadWindowsInstaller({ force: force === true }));
     }
     const body = ['PUT', 'PATCH', 'POST'].includes(method) ? await readBody(req) : {};
+    if (method === 'PATCH' && path === '/api/native/island/config') return reply(await nativeIsland.updateConfig(body));
+    if (!access.local && !access.explicit && ['/api/native/deskbox/organize/apply',
+      '/api/native/deskbox/organize/undo', '/api/ai/send-clipboard'].includes(path)) {
+      fail(403, '远程操作文件或发送剪贴板需要显式配对令牌');
+    }
     if (!access.local && (path === '/api/remote/exec' || (path === '/api/remote/action' && body.action === 'lock'))) {
       if (!access.explicit || body.confirm !== true) fail(403, 'Explicit pairing token and confirm: true required');
     }
     if (method === 'POST') {
       const cancel = /^\/api\/ai\/jobs\/([^/]+)\/cancel$/.exec(path);
-      if (cancel) return reply(await codex.cancelJob(decode(cancel[1])));
+      if (cancel) {
+        const id = decode(cancel[1]);
+        return reply(await (db.getJob(id)?.provider === 'antigravity' ? antigravity : codex).cancelJob(id));
+      }
       switch (path) {
+        case '/api/native/deskbox/organize/plan': return reply(await nativeDeskbox.planOrganize(body));
+        case '/api/native/deskbox/organize/apply': return reply(await nativeDeskbox.applyOrganize(body));
+        case '/api/native/deskbox/organize/undo': return reply(await nativeDeskbox.undoOrganize(body));
+        case '/api/ai/send-clipboard': {
+          const { provider = 'codex', cwd } = body;
+          const adapter = providers.get(provider);
+          if (!adapter) fail(400, 'Unknown provider');
+          const prompt = await deskbox.readWindowsClipboard();
+          if (!prompt?.trim()) fail(400, '剪贴板中没有文本');
+          return reply(await adapter.sendMessage({ prompt, cwd }));
+        }
         case '/api/media/control': return reply(await media.control(body));
         case '/api/auth/regenerate':
           if (!access.local) fail(403, 'Regeneration is local only');
@@ -673,9 +747,11 @@ export function createServer(options = {}) {
     system.close();
     codex.close();
     antigravity.close();
+    feedDb?.close();
     db.close();
   });
-  server.hub = { config, db, auth, codex, antigravity, deskbox, system, remote, upstream, tunnel, meshcentral };
+  server.hub = { config, db, auth, codex, antigravity, deskbox, nativeIsland, nativeDeskbox,
+    system, remote, upstream, tunnel, meshcentral };
   return server;
 }
 

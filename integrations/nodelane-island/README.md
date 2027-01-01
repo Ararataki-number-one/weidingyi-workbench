@@ -1,15 +1,16 @@
-# Undef · NodeLane Island 插件
+# Undef · AI 指挥岛 0.5.0
 
-桌面版将 `weidingyi_island.lua` 放在 `engines/island/bundled-plugins/`，由工作台启动的 Island 加载。在 Island 偏好设置中选择「Undef」即可预览当前卡片。
+桌面版从 `engines/island/bundled-plugins/weidingyi_island.lua` 加载插件。需要 NodeLane Island 0.4.15 或以上、Plugin API 1 和 LuaJIT。可在 Island 偏好设置的「Undef」页预览活动和提醒。
 
-插件使用 Plugin API v1 和 LuaJIT 2.1，最低宿主版本为 0.4.2。每 2 秒直连[精简摘要](http://127.0.0.1:4318/api/island/summary?compact=1)，请求超时为 1500 毫秒，不使用代理或重定向。插件只使用计数、网速和负载。即使旧版 Hub 返回剪贴板或会话预览正文，插件也不会将其放入卡片、预览或活动状态。
+- 胶囊显示活跃 AI 数和下载速度。有运行任务时优先显示任务数。蓝点表示活跃，绿点表示空闲，灰点表示连接中或离线，红点表示摘要异常。
+- 展开后可翻页。第一页显示 Codex、Antigravity、任务数、隧道状态和最多 3 个会话短标题。点击「中止任务」立即请求取消当前任务，点击「剪贴板发 Codex」立即让本机 Hub 将剪贴板文本提交给 Codex。请先确认内容，未确认提交结果时先打开「AI 会话」核实。
+- 第二页显示 CPU、RAM、可用时的 GPU、上下行速度、隧道与 MeshCentral 状态。点胶囊的网速可直接进入此页。四个入口仅打开本机工作台对应视图。
 
-胶囊显示活跃会话数和下载速度。若仅有后台任务在运行，会改为显示任务数。展开可查看 Codex 和 Antigravity 的活跃会话数、运行任务数、上下行速率、CPU 和 RAM 占用，还能在默认浏览器中打开本机工作台的「总览」「AI 会话」「远程控屏」或「设置」。
+「展开卡显示活跃会话」和「AI 任务完成/异常时弹出灵动岛提醒」默认开启。提醒带任务短标题，点击可打开 AI 会话。首次同步不会补发历史事件。共享屏幕时可分别关闭这两项。插件不保存会话、任务正文或剪贴板内容，也不记录请求响应。
 
-- 蓝色表示有活跃会话或运行任务，绿色表示空闲。若在 Island 中选择「按需」显示，开始运行时胶囊会自动出现。
-- 灰色表示正在连接或离线。请确认本机 Hub 已启动。红色表示 Hub 响应异常。两种情况下都会清除上次读数并自动重试。
+插件每 2 秒直连 `http://127.0.0.1:4318/api/widgets/island-feed`，超时 1500 毫秒，不使用代理或重定向。仅在 404 时依次尝试 `/api/widgets/overview` 和 `/api/island/summary?compact=1`。旧版摘要仅显示可用指标，快发需要支持 `/api/ai/send-clipboard` 的 Hub。
 
-在仓库根目录运行 `node --test server/tests/island.test.mjs` 可检查路由和插件声明。本机有 `luajit` 或 `texluajit` 时还会运行模拟宿主，测试轮询、状态切换、隐私与按钮回调。Windows CI 直接使用安装包中的 LuaJIT 动态库。测试不会访问实际服务或启动浏览器。
+在仓库根目录运行 `node --test server/tests/island.test.mjs`。安装 `luajit` 或 `texluajit` 后可运行模拟宿主测试。Windows CI 使用随包 LuaJIT 动态库。测试不会访问实际服务或启动浏览器。
 
 独立安装时，在仓库根目录用上游 CLI 打包并验签，然后将生成的文件拖入 Island。
 

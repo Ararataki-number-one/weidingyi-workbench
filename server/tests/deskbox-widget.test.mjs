@@ -2,9 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import * as widget from '../../integrations/deskbox/weidingyi-workbench/logic.js';
+import * as telemetry from '../../integrations/deskbox/weidingyi-telemetry/logic.js';
 
 const root = new URL('../../integrations/deskbox/weidingyi-workbench/', import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL('manifest.json', root), 'utf8'));
+const telemetryRoot = new URL('../weidingyi-telemetry/', root);
+const telemetryManifest = JSON.parse(readFileSync(new URL('manifest.json', telemetryRoot), 'utf8'));
 const overview = {
   ai: { active: 2, runningJobs: 1 }, cpu: { percent: 13.7 }, memory: { percent: 52 },
   network: { rxBps: 1048576, txBps: 2560 }, tunnel: { running: true, ready: false },
@@ -30,6 +33,8 @@ test('DeskBox package uses a connected flat native tree with supported fields an
   assert.deepEqual(readdirSync(root).sort(), ['logic.js', 'manifest.json']);
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.id, 'weidingyi.workbench');
+  assert.equal(manifest.version, '0.5.0');
+  assert.match(manifest.elements.shortcut.text, /Alt \+ Space/);
   assert.deepEqual(manifest.capabilities, ['http-and-rss-feeds', 'script-sandbox', 'interactive-http']);
   assert.deepEqual(manifest.state, { draft: '' });
   assert.deepEqual(manifest.sources, [{ id: 'overview', type: 'httpJson',
@@ -40,8 +45,13 @@ test('DeskBox package uses a connected flat native tree with supported fields an
     assert.equal(typeof widget[name], 'function');
   }
 
+  checkTree(manifest, widget, host().view, ['http://127.0.0.1:4318/']);
+});
+
+function checkTree(manifest, widget, view, urls) {
   const fields = {
     Stack: 'spacing padding children', Grid: 'columns spacing children', Divider: '',
+    ProgressBar: 'value max color',
     Text: 'style text color maxLines wrapText', Badge: 'variant tone text',
     List: 'items itemTemplate variant spacing maxItems', Input: 'bind placeholder',
     Button: 'text variant enabled tooltip onClick',
@@ -63,18 +73,92 @@ test('DeskBox package uses a connected flat native tree with supported fields an
     if (node.type === 'Button') {
       const action = node.onClick;
       if (action.type === 'script.run') assert.equal(typeof widget[action.fn], 'function');
-      else if (action.type === 'source.refresh') assert.equal(action.targetId, 'overview');
-      else assert.deepEqual(action, { type: 'url.open', url: 'http://127.0.0.1:4318/' });
+      else if (action.type === 'source.refresh') assert.equal(action.targetId, manifest.sources[0].id);
+      else {
+        assert.ok(urls.includes(action.url));
+        assert.deepEqual(action, { type: 'url.open', url: action.url });
+      }
     }
     if (node.type === 'List') checkNode(node.itemTemplate);
     node.children?.forEach(checkNode);
   }
   checkNode(manifest.root);
   assert.equal(seen.size, Object.keys(manifest.elements).length);
-  const { view } = host();
   for (const [, field] of JSON.stringify(manifest).matchAll(/\$computed\.(\w+)/g)) {
     assert.ok(Object.hasOwn(view, field), 'missing initial projection ' + field);
   }
+}
+
+test('DeskBox telemetry is a two-file native capsule with one local read-only source', () => {
+  const m = telemetryManifest;
+  assert.deepEqual(readdirSync(telemetryRoot).sort(), ['logic.js', 'manifest.json']);
+  assert.equal(m.schemaVersion, 1);
+  assert.equal(m.id, 'weidingyi.telemetry');
+  assert.equal(m.name, 'Undef · 算力与 7 日 Token');
+  assert.equal(m.version, '0.5.0');
+  assert.deepEqual(m.capabilities, ['http-and-rss-feeds', 'script-sandbox']);
+  assert.deepEqual(m.script, { entry: 'logic.js', tickIntervalMs: 0 });
+  assert.deepEqual(m.sources, [{ id: 'telemetry', type: 'httpJson',
+    url: 'http://127.0.0.1:4318/api/widgets/telemetry', intervalMs: 15000 }]);
+  const ctx = { computed: {}, state: {} };
+  telemetry.onInit(ctx);
+  const urls = ['http://127.0.0.1:4318/#remote', 'http://127.0.0.1:4318/#settings'];
+  checkTree(m, telemetry, ctx.computed, urls);
+  assert.deepEqual(m.elements.actions.children.map(k => m.elements[k].text), ['刷新', '远程控屏', '机房设置']);
+  assert.deepEqual([m.elements.remote.onClick.url, m.elements.settings.onClick.url], urls);
+  assert.match(m.capsule.title, /computed.today/);
+  assert.match(m.capsule.summary, /computed.cpuText/);
+  assert.match(m.capsule.badge, /computed.tunnel/);
+  for (const key of ['cpu', 'ram', 'gpu']) assert.equal(m.elements[key + 'Bar'].max, 100);
+});
+
+test('DeskBox telemetry projects only usage, service flags and bounded readings', () => {
+  const view = {};
+  const ctx = { computed: view, state: {} };
+  const sample = { ...overview, todayTokens: 12345, weekTokens: 90000, estimatedUsd: 0.01234,
+    gpu: { percent: 37.2, available: true }, meshcentral: { ready: true, url: 'private' },
+    clipboard: { preview: 'private' } };
+  telemetry.onInit(ctx);
+  telemetry.onSourceData(ctx, 'overview', sample);
+  assert.equal(view.today, '—');
+  telemetry.onSourceData(ctx, 'telemetry', JSON.stringify(sample));
+  assert.deepEqual([view.today, view.week, view.usd], ['12,345', '90,000', '0.0123']);
+  assert.deepEqual([view.cpuText, view.ramText, view.gpuText], ['14%', '52%', '37%']);
+  assert.match(view.network, /1\.0 MiB\/s.*2\.5 KiB\/s/);
+  assert.equal(view.mesh, 'MeshCentral 就绪');
+  assert.equal(view.tunnel, '隧道离线');
+  assert.doesNotMatch(JSON.stringify(ctx), /private/);
+  telemetry.onSourceData(ctx, 'telemetry', { ...sample, gpu: { percent: null }, tunnel: { ready: true } });
+  assert.equal(view.gpuText, '—');
+  assert.equal(view.tunnel, '隧道在线');
+  for (const input of ['{', null, { ...sample, cpu: { percent: 105 } }, { ...sample, weekTokens: -1 }]) {
+    telemetry.onSourceData(ctx, 'telemetry', input);
+    assert.equal(view.today, '—');
+    assert.equal(view.cpu, 0);
+    assert.equal(view.meshTone, 'warning');
+    telemetry.onSourceData(ctx, 'telemetry', sample);
+  }
+  ctx.state.sourceStatus = 'error';
+  telemetry.onInit(ctx);
+  assert.equal(view.week, '—');
+});
+
+test('DeskBox clipboard action delegates explicitly to the Hub without reading clipboard or draft', () => {
+  const { ctx, actions, view } = host();
+  ctx.state.draft = 'private draft';
+  widget.onSourceData(ctx, 'overview', overview);
+  assert.equal(view.jobTone, 'accent');
+  assert.equal(view.jobs, '运行中 1 项');
+  widget[manifest.elements.clipboard.onClick.fn](ctx);
+  widget.sendCodex(ctx);
+  assert.equal(actions.length, 1);
+  const [req] = actions;
+  assert.equal(req.url, 'http://127.0.0.1:4318/api/ai/send-clipboard');
+  assert.equal(req.method, 'POST');
+  assert.deepEqual(JSON.parse(req.body), { provider: 'codex' });
+  widget.onHttpResponse(ctx, { id: req.id, ok: true, data: { status: 'running', prompt: 'private' } });
+  assert.equal(view.sendId, '');
+  assert.doesNotMatch(JSON.stringify([actions, view]), /private/);
 });
 
 test('DeskBox automatic hooks project metrics only and fail closed on source errors', () => {

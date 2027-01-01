@@ -23,6 +23,7 @@ import {
 } from './api.js';
 import {
   views,
+  subagentSwitch,
   render,
   sessions,
   refreshConversation,
@@ -133,7 +134,7 @@ function chrome() {
     <div class="row"><h3>AI 会话</h3>${btn('new-chat', 'plus', '新建 AI 会话')}</div>
     <label class="filter">${icon('search', 16)}<input type="search" placeholder="搜索会话" aria-label="搜索会话"></label>
     <div class="segments">${['all', 'codex', 'antigravity'].map((p, i) => `<button data-filter="${p}">${['全部', 'Codex', 'Antigravity'][i]}</button>`).join('')}</div>
-    <div id="quick"></div><footer><i class="beacon"></i><span id="connection-label">正在连接</span><small>v${esc(s.health.version)}</small></footer></aside>
+    ${subagentSwitch()}<div id="quick"></div><footer><i class="beacon"></i><span id="connection-label">正在连接</span><small>v${esc(s.health.version)}</small></footer></aside>
     <main class="page"><h1 hidden></h1><div id="view" class="stack"></div></main>
     <div id="shade"></div><aside class="inspector"><div class="row"><h2>检查器</h2>${btn('inspector', 'right', '收起检查器')}</div><div id="inspection"></div></aside>`;
   $('.filter input').oninput = quick;
@@ -168,7 +169,7 @@ async function navigate(options) {
   if (!Object.hasOwn(views, view)) return;
   const hash = '#' + view + (id ? '/' + enc(provider) + '/' + enc(id) : '');
   if (mode === 'island' || (mode === 'desktop' && view !== 'desktop')) {
-    sessionStorage.setItem('symhub.open', JSON.stringify({ cwd, target }));
+    sessionStorage.setItem('undef.open', JSON.stringify({ cwd, target, draft: options.draft }));
     location.assign('/' + hash);
     return;
   }
@@ -197,6 +198,8 @@ async function navigate(options) {
   placeIndicator();
   window.scrollTo(0, 0);
   render($('#view'), options);
+  if (view === 'settings' && target === 'config')
+    requestAnimationFrame(() => $('#config')?.scrollIntoView({ block: 'center' }));
   if (view === 'settings' && target === 'app-update')
     requestAnimationFrame(() => $('#app-update')?.scrollIntoView({ block: 'start' }));
   quick();
@@ -216,7 +219,7 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   const { act, view, session, provider, filter: value } = b.dataset;
-  if (view) navigate({ view });
+  if (view) navigate({ view, target: b.dataset.target });
   if (session) navigate({ view: 'ai', provider, id: session });
   if (value) {
     filter = value;
@@ -333,8 +336,31 @@ document.addEventListener('keydown', (e) => {
     search();
   }
 });
+document.addEventListener('change', async ({ target }) => {
+  if (!target.matches('[data-subagents]')) return;
+  const previous = !!s.includeSubagents;
+  s.includeSubagents = target.checked;
+  function reflect(busy) {
+    for (const field of $$('[data-subagents]')) {
+      field.checked = s.includeSubagents;
+      field.disabled = busy;
+    }
+  }
+  reflect(true);
+  try {
+    await loadSessions();
+  } catch (err) {
+    s.includeSubagents = previous;
+    report(err);
+  } finally {
+    reflect(false);
+  }
+});
+let sessionRequest = 0;
 async function loadSessions() {
-  const data = await api('ai/sessions?limit=80');
+  const request = ++sessionRequest;
+  const data = await api('ai/sessions?limit=80' + (s.includeSubagents ? '&includeSubagents=1' : ''));
+  if (request !== sessionRequest) return;
   const a = s.selected;
   const changed = a && data.sessions.find((item) => item.id === a.id && item.provider === a.provider);
   s.sessions = data.sessions;
@@ -553,8 +579,8 @@ async function start() {
       (await native).connect(navigate);
     } else mountIsland();
     if (mode !== 'island') {
-      const extra = JSON.parse(sessionStorage.getItem('symhub.open') || '{}');
-      sessionStorage.removeItem('symhub.open');
+      const extra = JSON.parse(sessionStorage.getItem('undef.open') || '{}');
+      sessionStorage.removeItem('undef.open');
       await navigate({ ...route(), ...extra });
     }
     initialized = true;

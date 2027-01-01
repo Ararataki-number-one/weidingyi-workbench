@@ -118,7 +118,14 @@ async function parseRollout(file, index, { full = false, includeSystem = false }
   }
   if (!session.id) return null;
   const entry = index.get(session.id);
-  session.title = textBlocks(entry?.thread_name).trim() || snippet(firstUser || session.id, 96);
+  const cleanTitle = value => value.trim().replace(/^#+\s*/, '').replace(/\s+/gu, ' ');
+  const title = cleanTitle(textBlocks(entry?.thread_name)) || cleanTitle(firstUser || session.id);
+  const guardian = /^Guardian review\b|<guardian_review>/i;
+  const source = session.source;
+  if ((typeof source === 'string' && /subagent/i.test(source)) ||
+      (source && typeof source === 'object' && Object.hasOwn(source, 'subagent')) ||
+      guardian.test(title) || guardian.test(cleanTitle(firstUser || ''))) session.isSubagent = true;
+  session.title = [...title.slice(0, 192)].slice(0, 96).join('').toWellFormed();
   session.createdAt = iso(created || file.birthtimeMs || file.mtimeMs);
   session.updatedAt = iso(Math.max(updated, date(entry?.updated_at)) || file.mtimeMs);
   if (full) session.messages = messages;
@@ -226,7 +233,7 @@ export function createCodexAdapter({
     return { ...session, status: active ? 'running' : 'idle' };
   }
 
-  async function listSessions({ limit = 80, q = '' } = {}) {
+  async function listSessions({ limit = 80, q = '', includeSubagents = false } = {}) {
     const files = await discover();
     const paths = new Set(files.map(f => f.path));
     for (const [path, { session }] of cache) {
@@ -236,18 +243,25 @@ export function createCodexAdapter({
       }
     }
     const matches = new Map();
+    const hidden = new Set();
     const query = q.trim().toLowerCase();
     for (const file of files) {
       if (closed || matches.size >= limit) break;
       const session = await summary(file);
       if (!session || matches.has(session.id)) continue;
       if (query && ![session.title, session.preview, session.cwd, session.id].join('\n').toLowerCase().includes(query)) continue;
+      if (!includeSubagents && session.isSubagent) {
+        hidden.add(session.id);
+        continue;
+      }
       matches.set(session.id, { session, file });
     }
     if (closed) return [];
     const running = db?.runningSessionIds(provider);
-    return [...matches.values()].map(({ session, file }) => withStatus(session, file, running))
+    const page = [...matches.values()].map(({ session, file }) => withStatus(session, file, running))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    Object.defineProperty(page, 'hiddenSubagents', { value: hidden.size });
+    return page;
   }
 
   async function getSession(id, { includeSystem = false } = {}) {
@@ -363,7 +377,7 @@ export function createCodexAdapter({
 
   function close() {
     for (const { child, finish, stopping } of children.values()) {
-      finish(null, 'SymHub stopped before Codex exited.');
+      finish(null, 'Undef 已停止，Codex 尚未退出。');
       if (!stopping) killTree(child).catch(() => child.kill());
     }
     closed = true;

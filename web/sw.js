@@ -1,4 +1,4 @@
-const version = 'undef-shell-b9';
+const version = 'undef-shell-b10';
 const shell = [
   '/',
   '/index.html',
@@ -14,6 +14,8 @@ const shell = [
   '/js/api.js',
   '/js/app.js',
   '/js/island.js',
+  '/js/island-hub.js',
+  '/js/titlebar.js',
   '/js/deskbox.js',
   '/js/views.js',
 ];

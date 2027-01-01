@@ -222,27 +222,33 @@ jobs:
             throw 'Bundled Island plugin is empty or differs from checkout'
           }
 
-      - name: Package and verify DeskBox QuickJS widget
+      - name: Package and verify both DeskBox QuickJS widgets
         run: |
-          $source = 'integrations/deskbox/weidingyi-workbench'
-          $target = 'desktop/src-tauri/engines/deskbox/weidingyi-workbench.dbxwidget'
-          Compress-Archive -Path "$source/*" -DestinationPath widget.zip -Force
-          Move-Item -LiteralPath widget.zip -Destination $target -Force
-          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $target).Path)
-          try {
-            if ($zip.Entries.Count -ne 2) { throw 'Unexpected widget file count' }
-            foreach ($name in 'manifest.json','logic.js') {
-              $entry = $zip.GetEntry($name)
-              if (!$entry -or !$entry.Length) { throw "Missing or empty widget file $name at archive root" }
-              $stream = $entry.Open()
-              try {
-                $hash = (Get-FileHash -InputStream $stream).Hash
-              } finally { $stream.Dispose() }
-              if ($hash -ne (Get-FileHash -LiteralPath "$source/$name").Hash) {
-                throw "Widget file $name differs from checkout"
-              }
+          foreach ($id in 'workbench','telemetry') {
+            $source = "integrations/deskbox/weidingyi-$id"
+            $target = "desktop/src-tauri/engines/deskbox/weidingyi-$id.dbxwidget"
+            $manifest = Get-Content "$source/manifest.json" -Raw | ConvertFrom-Json
+            if ($manifest.id -cne "weidingyi.$id" -or $manifest.version -cne '0.5.0') {
+              throw "Unexpected widget identity for $id"
             }
-          } finally { $zip.Dispose() }
+            Compress-Archive -LiteralPath "$source/manifest.json","$source/logic.js" -DestinationPath widget.zip -Force
+            Move-Item -LiteralPath widget.zip -Destination $target -Force
+            $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $target).Path)
+            try {
+              if ($zip.Entries.Count -ne 2) { throw 'Unexpected widget file count' }
+              foreach ($name in 'manifest.json','logic.js') {
+                $entry = $zip.GetEntry($name)
+                if (!$entry -or !$entry.Length) { throw "Missing or empty widget file $name at archive root" }
+                $stream = $entry.Open()
+                try {
+                  $hash = (Get-FileHash -InputStream $stream).Hash
+                } finally { $stream.Dispose() }
+                if ($hash -ne (Get-FileHash -LiteralPath "$source/$name").Hash) {
+                  throw "Widget file $name differs from checkout"
+                }
+              }
+            } finally { $zip.Dispose() }
+          }
 
       - name: Integrate native hooks and validate sources
         run: |
@@ -254,7 +260,6 @@ jobs:
             node --check $file
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          Get-Content integrations/deskbox/weidingyi-workbench/manifest.json -Raw | ConvertFrom-Json | Out-Null
           $resources = (Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).bundle.resources
           if ($resources.'engines/' -ne 'engines/' -or $resources.'../../THIRD_PARTY_NOTICES.md' -ne 'THIRD_PARTY_NOTICES.md') {
             throw 'NSIS resources must include engines and third-party notices'
@@ -282,7 +287,8 @@ jobs:
             'engines/island/island.exe','engines/island/island-preferences.exe','engines/island/lua51.dll',
             'engines/island/bundled-plugins/weidingyi_island.lua','engines/island/LICENSE','engines/island/THIRD-PARTY-NOTICES.txt',
             'engines/deskbox/DeskBox.exe','engines/deskbox/deskbox_native.dll','engines/deskbox/deskbox_qjs.dll',
-            'engines/deskbox/weidingyi-workbench.dbxwidget','engines/deskbox/LICENSE','engines/deskbox/LICENSING.md'
+            'engines/deskbox/weidingyi-workbench.dbxwidget','engines/deskbox/weidingyi-telemetry.dbxwidget',
+            'engines/deskbox/LICENSE','engines/deskbox/LICENSING.md'
           )
           $output = "$PWD/weidingyi-desktop-portable.zip"
           [IO.Compression.ZipFile]::CreateFromDirectory("$PWD/portable", $output)

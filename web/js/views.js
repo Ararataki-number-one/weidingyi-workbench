@@ -39,10 +39,14 @@ import {
   remoteScreenshotUrl,
 } from './api.js';
 import { deskbox } from './deskbox.js';
+import { islandHub, paintIsland } from './island-hub.js';
+export const subagentSwitch = () =>
+  `<label class="agent-toggle">子代理<input type="checkbox" role="switch" data-subagents ${s.includeSubagents ? 'checked' : ''}></label>`;
 export const views = {
   overview: '总览',
   ai: 'AI 会话',
   desktop: '桌面整理',
+  island: '灵动岛',
   remote: '远程控屏',
   settings: '机房与设置',
 };
@@ -318,6 +322,8 @@ function paintCockpit() {
   paintProjects();
 }
 export function paintLive() {
+  paintIsland();
+  connectionBadge();
   paintHardware();
   paintCockpit();
   const m = s.metrics, network = m.network || {};
@@ -340,11 +346,17 @@ export function refreshSessionsUI() {
       false,
       true,
     );
-  if ($('#connection'))
-    $('#connection').innerHTML =
-      status(s.ag?.connected ? '已连接' : '未连接', s.ag?.connected ? 'good' : 'warn') +
-      ' ConversationService · ' +
-      esc(s.ag?.message || 'Antigravity');
+  connectionBadge();
+}
+function connectionBadge() {
+  const el = $('#connection');
+  const online = !!s.ag?.connected;
+  if (!el || el.dataset.online === String(online)) return;
+  el.dataset.online = online;
+  el.innerHTML = online
+    ? '<i class="beacon live"></i> Antigravity 在线'
+    : `${icon('antigravity', 16)}<span>Antigravity 实时发送未连接<span class="ag-detail"> · 仍可完整浏览本地会话记录</span></span>
+       <button class="link" data-view="settings" data-target="config">前往配置 ${icon('next', 14)}</button>`;
 }
 
 function node(tag, text) {
@@ -566,7 +578,7 @@ function refreshFolders() {
     .join('');
   $('#paths').innerHTML = cwdOptions();
 }
-function ai(main, { cwd }) {
+function ai(main, { cwd, draft }) {
   const a = s.selected;
   main.innerHTML = `<div id="connection" class="sub"></div>${a ? '<div class="bento stack" id="conversation"></div>' : ''}
 <form class="bento stack" id="composer"><div class="tools wrap"><select aria-label="发送方式" name="mode">${a?.provider === 'codex' ? '<option value="queue">继续 Codex · queue</option><option value="exec">继续 Codex · exec</option>' : ''}
@@ -576,7 +588,7 @@ function ai(main, { cwd }) {
 <div class="chips" aria-label="常用提示词">${['汇报当前进度', '运行测试并总结', '清理并提交变更'].map((t) => `<button type="button" data-prompt>${t}</button>`).join('')}</div>
 <textarea name="prompt" required rows="3" placeholder="输入消息或分派任务…"></textarea>
 <div class="row"><small>⌘ / Ctrl + Enter 发送</small><button class="primary" type="submit">${icon('send')} 发送</button></div></form>
-<section class="bento stack" id="jobs"></section><section class="bento"><div class="row"><h2>全部会话</h2>${btn('new', 'plus', '新建会话', '', '新建会话')}</div><input type="search" id="filter-ai" placeholder="搜索标题、模型或提供方…"><div id="all-sessions"></div></section>`;
+<section class="bento stack" id="jobs"></section><section class="bento"><div class="row wrap"><h2>全部会话</h2>${subagentSwitch()}${btn('new', 'plus', '新建会话', '', '新建会话')}</div><input type="search" id="filter-ai" placeholder="搜索标题、模型或提供方…"><div id="all-sessions"></div></section>`;
   if (a) {
     conversation(a);
     $('.timeline').scrollTop = $('.timeline').scrollHeight;
@@ -592,7 +604,8 @@ function ai(main, { cwd }) {
     field.hidden = $('#folders').hidden = mode.value === 'ag';
   };
   mode.onchange();
-  if (cwd) prompt.focus();
+  if (draft) prompt.value = draft;
+  if (cwd || draft) prompt.focus();
   prompt.onkeydown = (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) form.requestSubmit();
   };
@@ -1287,6 +1300,7 @@ export function render(main, options = {}) {
   cleanup();
   cleanup = () => {};
   main.onclick = main.oninput = main.onsubmit = null;
-  ({ overview, ai, desktop: deskbox, remote, settings })[s.view](main, options);
+  const dispose = ({ overview, ai, desktop: deskbox, island: islandHub, remote, settings })[s.view](main, options);
+  if (typeof dispose === 'function') cleanup = dispose;
   inspector();
 }

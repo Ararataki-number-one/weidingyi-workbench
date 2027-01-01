@@ -10,6 +10,9 @@ function hidePreview(view) {
 function offline(view) {
   hidePreview(view);
   view.activity = 'Undef · 离线';
+  view.active = view.activity;
+  view.jobs = '任务未知';
+  view.jobTone = 'subtle';
   view.network = '检查 Undef 版本及「组件设置 → 权限与安全」';
   view.load = '确认已开启「局域网与本地服务」';
   view.tunnel = '隧道未知';
@@ -18,7 +21,7 @@ function offline(view) {
 
 export function onInit(ctx) {
   const view = ctx.computed;
-  if (!view.activity || ctx.state.sourceStatus === 'error' || ctx.state.sourceStatus === 'auth_required') {
+  if (!view.active || ctx.state.sourceStatus === 'error' || ctx.state.sourceStatus === 'auth_required') {
     offline(view);
   }
   if (!view.result) view.result = '选择发送目标后立即提交任务。';
@@ -105,7 +108,10 @@ export function onSourceData(ctx, sourceId, rawText) {
         typeof tunnel.ready !== 'boolean') {
       return offline(view);
     }
-    view.activity = '活跃 AI ' + ai.active + '   ·   运行中 ' + ai.runningJobs + ' 项';
+    view.active = '活跃 AI ' + ai.active;
+    view.jobs = ai.runningJobs ? '运行中 ' + ai.runningJobs + ' 项' : '空闲';
+    view.jobTone = ai.runningJobs ? 'accent' : 'subtle';
+    view.activity = view.active + '   ·   ' + view.jobs;
     view.network = '↓ ' + speed(network.rxBps) + '    ↑ ' + speed(network.txBps);
     view.load = 'CPU ' + Math.round(cpu.percent) + '%     RAM ' + Math.round(memory.percent) + '%';
     view.tunnel = tunnel.ready ? '隧道在线' : tunnel.running ? '隧道连接中' : '隧道离线';
@@ -115,10 +121,10 @@ export function onSourceData(ctx, sourceId, rawText) {
   }
 }
 
-function send(ctx, provider) {
+function send(ctx, provider, clipboard = false) {
   if (ctx.computed.sendId) return;
-  const prompt = (ctx.state.draft || '').trim();
-  if (!prompt) {
+  const prompt = clipboard ? '' : (ctx.state.draft || '').trim();
+  if (!clipboard && !prompt) {
     ctx.computed.result = '请先输入任务内容。';
     return;
   }
@@ -127,16 +133,17 @@ function send(ctx, provider) {
   ctx.computed.sendUntil = ctx.env.nowMs + 20000;
   // DeskBox interpolates action bodies. Encode dollar signs as JSON escapes
   // so a literal template in a prompt survives the host's interpolation pass.
-  const body = JSON.stringify({ provider, prompt }).replace(/\$/g, '\\u0024');
+  const body = JSON.stringify(clipboard ? { provider } : { provider, prompt }).replace(/\$/g, '\\u0024');
   ctx.dispatch({
     type: 'http.request', id: ctx.computed.sendId, method: 'POST', timeoutMs: 15000,
-    url: 'http://127.0.0.1:4318/api/ai/send',
+    url: clipboard ? 'http://127.0.0.1:4318/api/ai/send-clipboard' : 'http://127.0.0.1:4318/api/ai/send',
     headers: { 'Content-Type': 'application/json' },
     body, onComplete: 'onHttpResponse',
   });
 }
 
 export function sendCodex(ctx) { send(ctx, 'codex'); }
+export function sendClipboard(ctx) { send(ctx, 'codex', true); }
 export function sendAntigravity(ctx) { send(ctx, 'antigravity'); }
 
 export function onHttpResponse(ctx, res) {

@@ -249,7 +249,7 @@ fn setup(app: &mut tauri::App) -> Result<()> {
             "boxes" => tray_action(app, Action::ToggleBoxes),
             "new" => tray_action(app, Action::NewFolder),
             "settings" => tray_action(app, Action::Settings),
-            "widget" => tray_action(app, Action::InstallWidget),
+            "widget" => tray_action(app, Action::InstallWidget(engines::Widget::Workbench)),
             "auto" => {
                 if let Err(err) =
                     set_autostart(app.clone(), !app.autolaunch().is_enabled().unwrap_or(false))
@@ -318,6 +318,7 @@ fn main() {
             engines::open_deskbox_settings,
             engines::new_deskbox_folder,
             engines::install_deskbox_widget,
+            engines::deskbox_command,
             engines::sync_deskboxes,
             engines::save_desktop,
             merge_layout,

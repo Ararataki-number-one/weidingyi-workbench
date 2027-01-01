@@ -160,7 +160,7 @@ function eligible(name, includeShortcuts) {
     && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9]) *(\.|$)/i.test(name) && (includeShortcuts || !/\.lnk$/i.test(name));
 }
 async function shellText(script, input = '') {
-  const result = await runPowerShell(script, { input, maxBytes: 4 << 20 });
+  const result = await runPowerShell(script, { input, maxBytes: 4 << 20, timeoutMs: 30000 });
   if (result.exitCode !== 0 || result.timedOut || result.truncated) reject('无法读取 Windows 文件属性', 503);
   return result.stdout.trim();
 }

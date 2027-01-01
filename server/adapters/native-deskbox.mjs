@@ -124,21 +124,35 @@ function contains(base, path) {
   const rel = relative(base, path);
   return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
 }
+async function hasSymlinkComponent(target) {
+  let cur = target;
+  while (true) {
+    const st = await info(cur);
+    if (st?.isSymbolicLink()) return true;
+    const parent = dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
 async function directory(input) {
   const path = absolute(input);
-  const drive = parse(path).root;
+  const st = await info(path);
+  if (!st?.isDirectory() || await hasSymlinkComponent(path)) reject('目标必须是真实目录，不能使用链接');
+  const real = await realpath(path);
+  const drive = parse(real).root;
   const protectedDirs = windows
     ? [process.env.SystemRoot, process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramData,
       ...['Windows', 'Program Files', 'Program Files (x86)', 'ProgramData', 'System Volume Information', '$Recycle.Bin']
         .map(name => join(drive, name))]
     : ['/etc', '/bin', '/boot', '/usr', '/dev', '/proc', '/sys', '/sbin', '/lib', '/System'];
-  if (path === drive || protectedDirs.some(dir => dir && contains(dir, path))) reject('禁止整理系统目录', 403);
-  if (!(await info(path))?.isDirectory() || relative(path, await realpath(path))) reject('目标必须是真实目录，不能使用链接');
-  return path;
+  if (real === drive || protectedDirs.some(dir => dir && (contains(dir, real) || contains(dir, path)))) {
+    reject('禁止整理系统目录', 403);
+  }
+  return real;
 }
 async function checkFolder(path) {
   const stat = await info(path);
-  if (stat && (!stat.isDirectory() || relative(path, await realpath(path)))) reject('分类目录不安全', 403);
+  if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || relative(path, await realpath(path)))) reject('分类目录不安全', 403);
   return !!stat;
 }
 function eligible(name, includeShortcuts) {

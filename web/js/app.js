@@ -615,7 +615,7 @@ function listen() {
   for (const [name, fn] of Object.entries(events))
     stream.addEventListener(name, (e) => {
       const data = JSON.parse(e.data);
-      if (isDesktopApp) native.then((m) => m.forward(name, data));
+      if (isDesktopApp) native.then(m => m.forward(name, data));
       fn(data);
     });
   let reconnect = false;

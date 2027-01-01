@@ -1,4 +1,5 @@
-import { $, api, post, icon, esc, state, toast, themes } from './api.js';
+import { $, api, post, icon, esc, state, toast, themes, on } from './api.js';
+import { followTitlebar } from './titlebar.js';
 export const invoke = (command, args) =>
   window.__TAURI_INTERNALS__.invoke(command, args);
 export const listen = (name, fn) =>
@@ -60,6 +61,12 @@ export function installWindowsUpdate(installerPath) {
   return invoke('install_windows_update', { installerPath });
 }
 export function connect(navigate) {
+  followTitlebar({
+    getTheme: () => state.desktop.theme,
+    onLayout: apply => on('layout', apply),
+    setDark: dark => invoke('set_titlebar', { dark }),
+    onError: fail,
+  });
   listen('native-route', async ({ route, cwd, action }) => {
     const checkUpdate = action === 'check-update';
     const view = checkUpdate ? 'settings' : route.slice(1) || 'overview';
@@ -156,6 +163,7 @@ export function controls(main) {
         <button type="button" class="action" data-command="install_deskbox_widget" disabled>安装 Undef AI 小组件</button>
       </div>
       <small data-missing-widget hidden>当前安装包未包含 Undef AI 小组件。</small>
+      <small>在格子工坊点击「放到桌面」。若显示离线，请在该格子的「组件设置 → 权限与安全」中开启「局域网与本地服务」。</small>
     </div>
     <label class="row" style="border-top:1px solid var(--line);padding-top:14px">
       <span><strong>开机静默自启</strong><br>

@@ -321,14 +321,19 @@ export function createServer(options = {}) {
       }).finally(() => { refreshing = null; });
     return refreshing;
   }
-  function island(counts = db.counts()) {
+  function island(counts = db.counts(), compact = false) {
     const { cpu, memory, network } = system.getMetrics();
     const active = summaries.filter(item => item.status === 'running');
     const codex = active.filter(item => item.provider === 'codex').length;
+    const ai = { active: active.length, codex, antigravity: active.length - codex,
+      runningJobs: counts.runningJobs };
+    const load = { cpu: { percent: cpu.percent }, memory: { percent: memory.percent } };
+    // Native widgets can persist the entire polling response. Allowlist each
+    // field so new telemetry and personal previews stay out of those caches.
+    if (compact) return { ai, ...load, network: { rxBps: network.rxBps, txBps: network.txBps } };
     return {
-      ai: { active: active.length, codex, antigravity: active.length - codex,
-        runningJobs: counts.runningJobs, preview: summaries[0]?.preview ?? '' },
-      cpu: { percent: cpu.percent }, memory: { percent: memory.percent }, network,
+      ai: { ...ai, preview: summaries[0]?.preview ?? '' },
+      ...load, network,
       clipboard: { count: counts.clipboard, preview: counts.preview ?? '' },
     };
   }
@@ -440,6 +445,13 @@ export function createServer(options = {}) {
         case '/api/media/now-playing': return reply(await media.nowPlaying());
         case '/api/weather': return reply(await weather(Object.fromEntries(query)));
         case '/api/ai/usage/7d': return reply(await usage7d());
+        // Use a separate route. Older Hubs ignore unknown query parameters
+        // and would otherwise return a full overview to the widget cache.
+        case '/api/widgets/overview': {
+          await refreshSessions(10000);
+          const { ready, running } = tunnel.status();
+          return reply({ ...island(db.counts(), true), tunnel: { ready, running } });
+        }
         case '/api/overview':
           await refreshSessions(10000);
           return reply({ ...overview(), codexReady: await cliReady() });
@@ -453,7 +465,12 @@ export function createServer(options = {}) {
           else if (!q && limit <= 80) sessions = await refreshSessions();
           else sessions = (await Promise.all([...providers.values()].map(a => a.listSessions({ limit, q }))))
             .flat().sort(byTime);
-          return reply({ sessions: sessions.slice(0, limit), antigravity: antigravity.connectionStatus() });
+          const page = sessions.slice(0, limit);
+          if (query.get('compact') === '1') {
+            return reply({ sessions: page.map(({ id, provider, title, status, updatedAt }) =>
+              ({ id, provider, title, status, updatedAt })) });
+          }
+          return reply({ sessions: page, antigravity: antigravity.connectionStatus() });
         }
         case '/api/ai/jobs': return reply({ jobs: db.listJobs(limitOf(query)) });
         case '/api/system/metrics': return reply(system.getMetrics());
@@ -478,7 +495,7 @@ export function createServer(options = {}) {
           if (q.trim()) await Promise.all([refreshSessions(5000), refreshFiles()]);
           return reply({ results: db.search(q, limit) });
         }
-        case '/api/island/summary': return reply(island());
+        case '/api/island/summary': return reply(island(db.counts(), query.get('compact') === '1'));
         case '/api/state/desktop': return reply(db.getState('desktop'));
         case '/api/upstream/status': return reply(await upstream.getStatus({ refresh: query.get('refresh') === '1' }));
         case '/api/config': return reply(publicConfig());

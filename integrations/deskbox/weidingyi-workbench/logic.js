@@ -1,8 +1,17 @@
-// QuickJS only projects host data. DeskBox owns polling, permissions and POSTs.
+// DeskBox persists state and source responses. Keep titles in computed only,
+// returned by an interactive GET that is never part of automatic polling.
+function hidePreview(view) {
+  view.sessions = [];
+  view.previewHint = '';
+  view.previewUntil = 0;
+  view.previewId = '';
+}
+
 function offline(view) {
+  hidePreview(view);
   view.activity = 'Undef · 离线';
-  view.network = '请检查本地服务与网络权限';
-  view.load = 'CPU —     RAM —';
+  view.network = '检查 Undef 版本及「组件设置 → 权限与安全」';
+  view.load = '确认已开启「局域网与本地服务」';
   view.tunnel = '隧道未知';
   view.tone = 'warning';
 }
@@ -13,6 +22,69 @@ export function onInit(ctx) {
     offline(view);
   }
   if (!view.result) view.result = '选择发送目标后立即提交任务。';
+  view.sendId ??= '';
+  onTick(ctx);
+}
+
+const unconfirmed = '未确认提交结果，请在工作台核实后再重试。';
+const unavailable = '无法读取会话，请检查本机服务与权限。';
+
+function nextId(view, kind) {
+  view.sequence = (view.sequence || 0) + 1;
+  return kind + '-' + view.sequence;
+}
+
+export function onTick(ctx) {
+  const view = ctx.computed;
+  const now = ctx.env.nowMs;
+  // The host suspends ticks while hidden. Expire on resume or clock rollback.
+  if (view.previewUntil && (now >= view.previewUntil || now < view.previewUntil - 30000)) hidePreview(view);
+  // A denied LocalNetwork permission can return without an HTTP callback.
+  if (view.previewId && now >= view.previewUntil - 20000) {
+    view.previewId = '';
+    view.previewHint = unavailable;
+  }
+  if (view.sendId && (now >= view.sendUntil || now < view.sendUntil - 20000)) {
+    view.sendId = '';
+    view.result = unconfirmed;
+  }
+}
+
+export function togglePreview(ctx) {
+  const view = ctx.computed;
+  if (view.previewUntil) return hidePreview(view);
+  view.previewHint = '正在读取最近会话…';
+  view.previewUntil = ctx.env.nowMs + 30000;
+  view.previewId = nextId(view, 'recent');
+  ctx.dispatch({
+    type: 'http.request', id: view.previewId, method: 'GET',
+    url: 'http://127.0.0.1:4318/api/ai/sessions?limit=3&compact=1',
+    timeoutMs: 8000, onComplete: 'onHttpResponse',
+  });
+}
+
+function showSessions(view, res) {
+  view.previewId = '';
+  const rows = res.data?.sessions;
+  if (!res.ok || !Array.isArray(rows)) {
+    view.previewHint = unavailable;
+    return;
+  }
+  const sessions = [];
+  for (const row of rows.slice(0, 3)) {
+    if (!row || !['codex', 'antigravity'].includes(row.provider) ||
+        !['idle', 'running'].includes(row.status)) continue;
+    const provider = row.provider === 'codex' ? 'Codex' : 'Antigravity';
+    const raw = typeof row.title === 'string' && row.title !== row.id ? row.title : '';
+    const title = raw.slice(0, 256).replace(/[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim();
+    const running = row.status === 'running';
+    sessions.push({
+      title: provider + ' · ' + (Array.from(title).slice(0, 42).join('') || '未命名会话'),
+      status: running ? '运行中' : '空闲', tone: running ? 'accent' : 'subtle',
+    });
+  }
+  view.sessions = sessions;
+  view.previewHint = sessions.length ? '' : rows.length ? '会话数据格式异常。' : '暂无最近会话。';
 }
 
 function speed(bytes) {
@@ -44,17 +116,20 @@ export function onSourceData(ctx, sourceId, rawText) {
 }
 
 function send(ctx, provider) {
+  if (ctx.computed.sendId) return;
   const prompt = (ctx.state.draft || '').trim();
   if (!prompt) {
     ctx.computed.result = '请先输入任务内容。';
     return;
   }
   ctx.computed.result = '正在提交任务…';
+  ctx.computed.sendId = nextId(ctx.computed, 'send');
+  ctx.computed.sendUntil = ctx.env.nowMs + 20000;
   // DeskBox interpolates action bodies. Encode dollar signs as JSON escapes
   // so a literal template in a prompt survives the host's interpolation pass.
   const body = JSON.stringify({ provider, prompt }).replace(/\$/g, '\\u0024');
   ctx.dispatch({
-    type: 'http.request', id: 'sendTask', method: 'POST',
+    type: 'http.request', id: ctx.computed.sendId, method: 'POST', timeoutMs: 15000,
     url: 'http://127.0.0.1:4318/api/ai/send',
     headers: { 'Content-Type': 'application/json' },
     body, onComplete: 'onHttpResponse',
@@ -65,10 +140,14 @@ export function sendCodex(ctx) { send(ctx, 'codex'); }
 export function sendAntigravity(ctx) { send(ctx, 'antigravity'); }
 
 export function onHttpResponse(ctx, res) {
-  if (res.id !== 'sendTask') return;
+  onTick(ctx);
+  if (!res?.id) return;
+  if (res.id === ctx.computed.previewId) return showSessions(ctx.computed, res);
+  if (res.id !== ctx.computed.sendId) return;
+  ctx.computed.sendId = '';
   const status = res.data?.status;
   if (!res.ok) {
-    ctx.computed.result = '未确认提交结果，请在工作台核实后再重试。';
+    ctx.computed.result = unconfirmed;
   } else if (status === 'not_configured') {
     ctx.computed.result = '请先在工作台配置 Antigravity 连接。';
   } else if (status === 'running' || status === 'completed') {

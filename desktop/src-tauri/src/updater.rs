@@ -5,7 +5,7 @@ use std::{
     io::{self, Read, Write},
     os::windows::{fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{mpsc, Mutex},
     thread,
     time::Duration,
@@ -13,7 +13,6 @@ use std::{
 use tauri::{AppHandle, Manager};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const DETACHED_PROCESS: u32 = 0x00000008;
 const FILE_SHARE_READ: u32 = 1;
 
 // Keep paths out of PowerShell source, including quotes and metacharacters.
@@ -86,7 +85,9 @@ fn encoded_command(script: &str) -> String {
     result
 }
 
-fn launch(installer: &Path, sha256: &str) -> io::Result<()> {
+// On READY the helper owns the file lock and waits on stdin. Closing the
+// pipe without sending GO cancels the update without touching the desktop.
+fn prepare_update(installer: &Path, sha256: &str) -> io::Result<Child> {
     // Windows PowerShell 5.1 requires an ordinary drive path, not a verbatim path.
     let path = installer
         .to_str()
@@ -112,7 +113,9 @@ fn launch(installer: &Path, sha256: &str) -> io::Result<()> {
     }
     let mut child = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
         .current_dir(&system)
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        // DETACHED_PROCESS breaks Windows PowerShell's redirected console
+        // streams. The helper must receive GO before the desktop can exit.
+        .creation_flags(CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -140,9 +143,14 @@ fn launch(installer: &Path, sha256: &str) -> io::Result<()> {
         }
     })?;
     match rx.recv_timeout(Duration::from_secs(10)) {
-        Ok(reply) if &reply == b"READY" => child.stdin.take().unwrap().write_all(b"GO\n"),
+        Ok(reply) if &reply == b"READY" => Ok(child),
         Ok(reply) if &reply == b"STALE" => {
-            Err(io::Error::other("安装包 SHA-256 不匹配，请重新下载"))
+            // Allow the helper's finally block to release the file for retry.
+            let _ = child.wait();
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "安装包 SHA-256 不匹配，请重新下载",
+            ))
         }
         _ => {
             let _ = child.kill();
@@ -150,6 +158,13 @@ fn launch(installer: &Path, sha256: &str) -> io::Result<()> {
             Err(io::Error::other("更新进程未就绪"))
         }
     }
+}
+
+fn launch(installer: &Path, sha256: &str) -> io::Result<()> {
+    let mut helper = prepare_update(installer, sha256)?;
+    // Drop our handles after GO. Child does not terminate the process on
+    // drop, so the helper can wait for this desktop process to exit.
+    helper.stdin.take().unwrap().write_all(b"GO\n")
 }
 
 #[tauri::command]
@@ -191,4 +206,30 @@ fn powershell_encoding_handles_unicode_and_padding() {
     assert_eq!(encoded_command("A"), "QQA=");
     assert_eq!(encoded_command("AB"), "QQBCAA==");
     assert_eq!(encoded_command("未定义"), "KmeaW0lO");
+}
+
+#[test]
+fn windows_powershell_verifies_and_locks_the_package_before_go() -> io::Result<()> {
+    const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let path = env::temp_dir().join(format!("Undef 验证 &'[{}].bin", std::process::id()));
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?
+        .write_all(b"abc")?;
+    let path = path.canonicalize()?;
+    let mut helper = prepare_update(&path, ABC_SHA256)?;
+    assert!(helper.try_wait()?.is_none());
+    // At this point Rust's original read handle has already been dropped.
+    let locked = OpenOptions::new().write(true).open(&path).unwrap_err();
+    assert_eq!(locked.raw_os_error(), Some(32)); // ERROR_SHARING_VIOLATION
+    drop(helper.stdin.take()); // EOF only. Never authorize installation.
+    assert!(helper.wait()?.success());
+
+    // Same length, different digest. STALE must be distinct from a broken pipe.
+    std::fs::write(&path, b"abd")?;
+    let mismatch = prepare_update(&path, ABC_SHA256).unwrap_err();
+    std::fs::remove_file(path)?;
+    assert_eq!(mismatch.kind(), io::ErrorKind::InvalidData);
+    Ok(())
 }

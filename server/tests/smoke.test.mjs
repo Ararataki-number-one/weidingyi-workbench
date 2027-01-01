@@ -380,6 +380,41 @@ test('Desktop and island: desktop persists across a restart and summaries reflec
     }
   }));
 
+test('Native polling excludes private previews and interactive titles exclude message bodies', () =>
+  withHub(async ({ root, request, json }) => {
+    const home = join(root, '..', 'codex');
+    const id = 'cx-widget';
+    const timestamp = '2026-01-02T12:00:00Z';
+    await mkdir(join(home, 'sessions'));
+    await writeFile(join(home, 'session_index.jsonl'), jsonLines([{ id, thread_name: 'Test title', updated_at: timestamp }]));
+    await writeFile(join(home, 'sessions', 'rollout-widget.jsonl'), jsonLines([
+      { timestamp, type: 'session_meta', payload: { id, cwd: root, timestamp } },
+      { timestamp, type: 'event_msg', payload: { type: 'agent_message', message: 'private message' } },
+    ]));
+    await json('productivity/clipboard', 'POST', { text: 'private clipboard', source: 'web', push: false });
+    const full = await json('ai/sessions?limit=3');
+    assert.equal(full.sessions[0].preview, 'private message');
+    const { provider, title, status, updatedAt } = full.sessions[0];
+    assert.equal(title, 'Test title');
+    assert.deepEqual(await json('ai/sessions?limit=3&compact=1'),
+      { sessions: [{ id, provider, title, status, updatedAt }] });
+    for (const path of ['widgets/overview', 'island/summary?compact=1']) {
+      assert.equal((await request(path, { remote: true })).status, 401);
+      const data = await json(path);
+      const expected = {
+        ai: ['active', 'antigravity', 'codex', 'runningJobs'], cpu: ['percent'],
+        memory: ['percent'], network: ['rxBps', 'txBps'],
+      };
+      if (path === 'widgets/overview') expected.tunnel = ['ready', 'running'];
+      assert.deepEqual(Object.keys(data).sort(), Object.keys(expected));
+      for (const [key, fields] of Object.entries(expected)) {
+        assert.deepEqual(Object.keys(data[key]).sort(), fields);
+        for (const value of Object.values(data[key]))
+          assert.ok(key === 'tunnel' ? typeof value === 'boolean' : Number.isFinite(value));
+      }
+    }
+  }));
+
 test('Upstream radar, seven adapter contracts and system telemetry without a GitHub refresh', () =>
   withHub(async ({ json }) => {
     const { projects } = await json('upstream/status');

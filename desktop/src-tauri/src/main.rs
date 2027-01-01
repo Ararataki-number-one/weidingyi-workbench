@@ -2,6 +2,8 @@
 #[cfg(not(windows))]
 fn main() {}
 #[cfg(windows)]
+mod engine_status;
+#[cfg(windows)]
 mod engines;
 #[cfg(windows)]
 mod hub;
@@ -64,6 +66,47 @@ fn sync_autostart(app: &AppHandle) -> bool {
         .state::<CheckMenuItem<tauri::Wry>>()
         .set_checked(enabled);
     enabled
+}
+
+#[cfg(windows)]
+struct EngineMenu {
+    island: CheckMenuItem<tauri::Wry>,
+    preferences: MenuItem<tauri::Wry>,
+    deskbox: CheckMenuItem<tauri::Wry>,
+    boxes: MenuItem<tauri::Wry>,
+    new_folder: MenuItem<tauri::Wry>,
+    settings: MenuItem<tauri::Wry>,
+    widget: MenuItem<tauri::Wry>,
+}
+
+#[cfg(windows)]
+fn sync_engine_menu(app: &AppHandle) {
+    // Never wait on the UI thread for an engine stop or a Hub preference write.
+    // Release the lock before calling Tauri's main-thread menu APIs.
+    let states = {
+        let engines = app.state::<Mutex<Option<engines::Engines>>>();
+        let Ok(mut guard) = engines.try_lock() else {
+            return;
+        };
+        let Some(engines) = guard.as_mut() else {
+            return;
+        };
+        engines.states()
+    };
+    let menu = app.state::<EngineMenu>();
+    for (item, name, status) in [
+        (&menu.island, "灵动岛", states.island),
+        (&menu.deskbox, "桌面盒子", states.deskbox),
+    ] {
+        let _ = item.set_text(status.label(name));
+        let _ = item.set_enabled(status.can_toggle());
+        let _ = item.set_checked(status.running);
+    }
+    let _ = menu.preferences.set_enabled(states.island.installed);
+    for item in [&menu.boxes, &menu.new_folder, &menu.settings] {
+        let _ = item.set_enabled(states.deskbox.installed);
+    }
+    let _ = menu.widget.set_enabled(states.can_install_widget());
 }
 
 #[cfg(windows)]
@@ -147,43 +190,62 @@ fn setup(app: &mut tauri::App) -> Result<()> {
         None::<&str>,
     )?;
     let item = |id: &str, name: &str| MenuItem::with_id(app, id, name, true, None::<&str>);
+    let controls = EngineMenu {
+        island: CheckMenuItem::with_id(app, "island", "灵动岛", false, false, None::<&str>)?,
+        preferences: item("preferences", "灵动岛：插件商店与偏好设置…")?,
+        deskbox: CheckMenuItem::with_id(app, "deskbox", "桌面盒子", false, false, None::<&str>)?,
+        boxes: item("boxes", "桌面盒子：显示 / 隐藏")?,
+        new_folder: item("new", "桌面盒子：新建文件夹映射…")?,
+        settings: item("settings", "桌面盒子：设置与小组件工坊…")?,
+        widget: item("widget", "安装 Undef AI 桌面小组件")?,
+    };
     let menu = Menu::with_items(
         app,
         &[
             &item("open", "打开 Undef 主工作台")?,
-            &item("island", "灵动岛：启动 / 停用")?,
-            &item("preferences", "灵动岛：插件商店与偏好设置…")?,
-            &item("boxes", "桌面盒子：显示 / 隐藏")?,
-            &item("new", "桌面盒子：新建文件夹映射…")?,
-            &item("settings", "桌面盒子：设置与小组件工坊…")?,
-            &item("widget", "安装 Undef AI 桌面小组件")?,
+            &controls.island,
+            &controls.preferences,
+            &controls.deskbox,
+            &controls.boxes,
+            &controls.new_folder,
+            &controls.settings,
+            &controls.widget,
             &auto,
             &item("update", "检查更新…")?,
             &item("quit", "退出 Undef")?,
         ],
     )?;
     app.manage(auto);
+    app.manage(controls);
+    sync_engine_menu(app.handle());
     TrayIconBuilder::new()
         .icon(app.default_window_icon().unwrap().clone())
         .tooltip("Undef")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_tray_icon_event(|t, e| {
-            if matches!(
-                e,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-            ) {
-                show(t.app_handle())
+        .on_tray_icon_event(|t, e| match e {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } => show(t.app_handle()),
+            // Windows opens the menu on button up. Recheck for process exits
+            // on button down without a permanent polling timer.
+            TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Down,
+                ..
+            } => {
+                sync_engine_menu(t.app_handle());
+                sync_autostart(t.app_handle());
             }
+            _ => {}
         })
         .on_menu_event(|app, e| match e.id.as_ref() {
             "open" => show(app),
             "island" => tray_action(app, Action::ToggleIsland),
             "preferences" => tray_action(app, Action::Preferences),
+            "deskbox" => tray_action(app, Action::ToggleDeskbox),
             "boxes" => tray_action(app, Action::ToggleBoxes),
             "new" => tray_action(app, Action::NewFolder),
             "settings" => tray_action(app, Action::Settings),
@@ -245,6 +307,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             open_main_route,
+            win32_desktop::set_titlebar,
             desktop_status,
             set_autostart,
             updater::install_windows_update,

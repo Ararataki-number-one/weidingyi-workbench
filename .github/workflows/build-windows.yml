@@ -34,7 +34,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: engine-island
-          key: engine-island-win-x64-v1-${{ steps.meta.outputs.sha }}-${{ hashFiles('patches/nodelane-island.patch', 'integrations/nodelane-island/weidingyi_island.lua') }}
+          key: engine-island-win-x64-v2-${{ steps.meta.outputs.sha }}-${{ hashFiles('patches/nodelane-island.patch') }}
 
       - name: Checkout Island submodule and apply patch
         if: steps.cache.outputs.cache-hit != 'true'
@@ -71,7 +71,7 @@ jobs:
           Invoke-Retry 'cargo fetch' { cargo fetch --locked --target x86_64-pc-windows-msvc }
           .\scripts\package.ps1 -Unsigned
 
-      - name: Stage Island runtime and bundled plugin
+      - name: Stage Island runtime
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           $archive = @(Get-ChildItem upstream/nodelane-island/dist/*-UNSIGNED.zip -File)
@@ -79,13 +79,12 @@ jobs:
           Expand-Archive -LiteralPath $archive[0].FullName -DestinationPath engine-island
           Remove-Item -LiteralPath engine-island/island-updater.exe, engine-island/manifest.json
           Copy-Item upstream/nodelane-island/LICENSE engine-island/LICENSE
-          New-Item -ItemType Directory engine-island/bundled-plugins
-          Copy-Item integrations/nodelane-island/weidingyi_island.lua engine-island/bundled-plugins/
 
       - name: Verify staged Island engine
         run: |
-          foreach ($file in 'island.exe','island-preferences.exe','lua51.dll','bundled-plugins/weidingyi_island.lua','LICENSE','THIRD-PARTY-NOTICES.txt') {
-            if (!(Test-Path "engine-island/$file" -PathType Leaf)) { throw "Missing Island file $file" }
+          foreach ($file in 'island.exe','island-preferences.exe','lua51.dll','LICENSE','THIRD-PARTY-NOTICES.txt') {
+            $entry = Get-Item -LiteralPath "engine-island/$file" -ErrorAction Stop
+            if ($entry.PSIsContainer -or !$entry.Length) { throw "Invalid Island file $file" }
           }
 
       - uses: actions/upload-artifact@v4
@@ -116,7 +115,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: engine-deskbox
-          key: engine-deskbox-win-x64-v1-${{ steps.meta.outputs.sha }}-${{ hashFiles('patches/deskbox.patch', 'integrations/deskbox/weidingyi-workbench/**') }}
+          key: engine-deskbox-win-x64-v2-${{ steps.meta.outputs.sha }}-${{ hashFiles('patches/deskbox.patch') }}
 
       - uses: actions/setup-dotnet@v4
         if: steps.cache.outputs.cache-hit != 'true'
@@ -160,7 +159,7 @@ jobs:
             .\scripts\publish-aot-retail.ps1 -Platform x64
           } finally { Pop-Location }
 
-      - name: Stage DeskBox and package the QuickJS widget
+      - name: Stage DeskBox runtime
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           $deskboxDir = Join-Path $env:RUNNER_TEMP 'db'
@@ -170,19 +169,12 @@ jobs:
           Copy-Item "$publish/*" engine-deskbox/ -Recurse -Exclude '*.pdb'
           Get-ChildItem engine-deskbox -Recurse -File -Filter '*.pdb' | Remove-Item -Force
           Copy-Item "$deskboxDir/LICENSE", "$deskboxDir/LICENSING.md" engine-deskbox/
-          Compress-Archive -Path integrations/deskbox/weidingyi-workbench/* -DestinationPath widget.zip
-          $zip = [IO.Compression.ZipFile]::OpenRead("$PWD/widget.zip")
-          try {
-            if ($zip.Entries.Count -ne 2 -or !$zip.GetEntry('manifest.json') -or !$zip.GetEntry('logic.js')) {
-              throw 'Widget must contain only manifest.json and logic.js at its root'
-            }
-          } finally { $zip.Dispose() }
-          Move-Item widget.zip engine-deskbox/weidingyi-workbench.dbxwidget
 
       - name: Verify staged DeskBox engine
         run: |
-          foreach ($file in 'DeskBox.exe','deskbox_native.dll','deskbox_qjs.dll','weidingyi-workbench.dbxwidget','LICENSE','LICENSING.md') {
-            if (!(Test-Path "engine-deskbox/$file" -PathType Leaf)) { throw "Missing DeskBox file $file" }
+          foreach ($file in 'DeskBox.exe','deskbox_native.dll','deskbox_qjs.dll','LICENSE','LICENSING.md') {
+            $entry = Get-Item -LiteralPath "engine-deskbox/$file" -ErrorAction Stop
+            if ($entry.PSIsContainer -or !$entry.Length) { throw "Invalid DeskBox file $file" }
           }
           if (Get-ChildItem engine-deskbox -Recurse -File -Filter '*.pdb') { throw 'Unexpected debug symbols' }
 
@@ -215,6 +207,42 @@ jobs:
         with:
           name: engine-deskbox-win-x64
           path: desktop/src-tauri/engines/deskbox/
+
+      # Keep both engine caches native-only. Always bundle the integrations
+      # from the same checkout as the Hub, including on release-tag builds.
+      - name: Bundle and verify Island plugin
+        run: |
+          $source = 'integrations/nodelane-island/weidingyi_island.lua'
+          $dir = 'desktop/src-tauri/engines/island/bundled-plugins'
+          $target = Join-Path $dir 'weidingyi_island.lua'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          Copy-Item -LiteralPath $source -Destination $target -Force
+          if (!(Get-Item -LiteralPath $target).Length -or
+              (Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
+            throw 'Bundled Island plugin is empty or differs from checkout'
+          }
+
+      - name: Package and verify DeskBox QuickJS widget
+        run: |
+          $source = 'integrations/deskbox/weidingyi-workbench'
+          $target = 'desktop/src-tauri/engines/deskbox/weidingyi-workbench.dbxwidget'
+          Compress-Archive -Path "$source/*" -DestinationPath widget.zip -Force
+          Move-Item -LiteralPath widget.zip -Destination $target -Force
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $target).Path)
+          try {
+            if ($zip.Entries.Count -ne 2) { throw 'Unexpected widget file count' }
+            foreach ($name in 'manifest.json','logic.js') {
+              $entry = $zip.GetEntry($name)
+              if (!$entry -or !$entry.Length) { throw "Missing or empty widget file $name at archive root" }
+              $stream = $entry.Open()
+              try {
+                $hash = (Get-FileHash -InputStream $stream).Hash
+              } finally { $stream.Dispose() }
+              if ($hash -ne (Get-FileHash -LiteralPath "$source/$name").Hash) {
+                throw "Widget file $name differs from checkout"
+              }
+            }
+          } finally { $zip.Dispose() }
 
       - name: Integrate native hooks and validate sources
         run: |

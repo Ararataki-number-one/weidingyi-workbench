@@ -1,4 +1,7 @@
-use crate::hub;
+use crate::{
+    engine_status::{child_running, EngineStates, EngineStatus},
+    hub,
+};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -97,13 +100,14 @@ impl Engine {
     }
 
     fn running(&mut self) -> bool {
-        if let Some(child) = self.child.as_mut() {
-            if !matches!(child.try_wait(), Ok(Some(_))) {
-                return true;
-            }
-            self.child = None;
+        child_running(&mut self.child)
+    }
+
+    fn status(&mut self) -> EngineStatus {
+        EngineStatus {
+            running: self.running(),
+            installed: self.exe.is_file(),
         }
-        false
     }
 
     fn spawn(&mut self, arg: Option<&str>) -> Result<Child> {
@@ -139,6 +143,15 @@ impl Engine {
         }
         self.child = Some(self.spawn(None)?);
         Ok(true)
+    }
+
+    fn set_running(&mut self, on: bool) -> Result<()> {
+        if on {
+            self.start()?;
+        } else {
+            self.stop();
+        }
+        Ok(())
     }
 
     fn activate(&mut self, arg: Option<&str>) -> Result<()> {
@@ -229,14 +242,23 @@ impl Engines {
         Ok(engines)
     }
 
+    pub fn states(&mut self) -> EngineStates {
+        EngineStates {
+            island: self.island.status(),
+            deskbox: self.deskbox.status(),
+            widget_packaged: self.widget.is_file(),
+        }
+    }
+
     pub fn status(&mut self, auto: bool) -> Value {
+        let states = self.states();
         json!({
             "mode": "native-engines",
-            "island": self.island.running(),
-            "islandInstalled": self.island.exe.is_file(),
-            "boxes": self.deskbox.running(),
-            "deskboxInstalled": self.deskbox.exe.is_file(),
-            "widgetPackaged": self.widget.is_file(),
+            "island": states.island.running,
+            "islandInstalled": states.island.installed,
+            "boxes": states.deskbox.running,
+            "deskboxInstalled": states.deskbox.installed,
+            "widgetPackaged": states.widget_packaged,
             "auto": auto,
         })
     }
@@ -307,6 +329,7 @@ pub enum Action {
     ToggleIsland,
     Preferences,
     ToggleBoxes,
+    ToggleDeskbox,
     SetDeskbox(bool),
     Settings,
     NewFolder,
@@ -321,25 +344,20 @@ pub async fn run(app: AppHandle, action: Action) -> Result<()> {
                 Action::ToggleIsland => {
                     let on = !engines.island.running();
                     patch = json!({"island": on});
-                    if on {
-                        engines.island.start().map(|_| ())
-                    } else {
-                        engines.island.stop();
-                        Ok(())
-                    }
+                    engines.island.set_running(on)
                 }
                 Action::Preferences => engines.island.activate(None),
                 Action::ToggleBoxes if engines.deskbox.running() => {
                     engines.deskbox.activate(Some("--toggle-widgets"))
                 }
-                Action::ToggleBoxes | Action::SetDeskbox(true) => {
-                    patch = json!({"deskbox": true});
-                    engines.deskbox.start().map(|_| ())
-                }
-                Action::SetDeskbox(false) => {
-                    engines.deskbox.stop();
-                    patch = json!({"deskbox": false});
-                    Ok(())
+                Action::ToggleBoxes | Action::ToggleDeskbox | Action::SetDeskbox(_) => {
+                    let on = match action {
+                        Action::SetDeskbox(on) => on,
+                        Action::ToggleDeskbox => !engines.deskbox.running(),
+                        _ => true, // Show widgets when the engine was stopped.
+                    };
+                    patch = json!({"deskbox": on});
+                    engines.deskbox.set_running(on)
                 }
                 Action::Settings => engines.deskbox.activate(Some("--open-settings")),
                 Action::NewFolder => engines.deskbox.activate(Some("--new-folder-mapping")),
@@ -352,7 +370,13 @@ pub async fn run(app: AppHandle, action: Action) -> Result<()> {
             }
             Ok(())
         });
-        let _ = app.emit_to("main", "native-status", ());
+        // Windows toggles check marks optimistically. Reconcile even on a
+        // failed spawn or preference write, after releasing the engine lock.
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::sync_engine_menu(&handle);
+            let _ = handle.emit_to("main", "native-status", ());
+        });
         result
     })
     .await

@@ -1,9 +1,41 @@
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
+    Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+    },
     UI::WindowsAndMessaging::{
         GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_HOTKEY, WM_QUIT,
     },
 };
+
+#[tauri::command]
+pub fn set_titlebar(window: tauri::WebviewWindow, dark: bool) -> tauri::Result<()> {
+    let hwnd = HWND(window.hwnd()?.0);
+    // Windows 11 COLORREFs are BGR. Match --canvas and --ink in tokens.css.
+    // Reset both overrides for light themes and Windows high contrast.
+    let (caption, text) = if dark {
+        (0x00170f0b, 0x00f8eee6)
+    } else {
+        (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
+    };
+    for (attribute, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+        (DWMWA_CAPTION_COLOR, caption),
+        (DWMWA_TEXT_COLOR, text),
+    ] {
+        // Unsupported attributes on older builds leave the system frame intact.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                attribute,
+                std::ptr::from_ref(&value).cast(),
+                std::mem::size_of_val(&value) as u32,
+            );
+        }
+    }
+    Ok(())
+}
 
 #[link(name = "user32")]
 extern "system" {

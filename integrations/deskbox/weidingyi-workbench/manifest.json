@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "id": "weidingyi.workbench",
   "name": "Undef · AI 工作台",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "author": "Undef",
-  "description": "查看本机 AI、网络与隧道状态，直接向 Codex 或 Antigravity 发送任务。",
+  "description": "查看本机状态，向 Codex 或 Antigravity 发送任务。最近会话标题默认隐藏，点击后临时显示约 30 秒。",
   "capabilities": ["http-and-rss-feeds", "script-sandbox", "interactive-http"],
   "minSize": { "width": 340, "height": 340 },
   "defaultSize": { "width": 380, "height": 360 },
   "state": { "draft": "" },
   "sources": [
-    { "id": "overview", "type": "httpJson", "url": "http://127.0.0.1:4318/api/overview", "intervalMs": 15000 }
+    { "id": "overview", "type": "httpJson", "url": "http://127.0.0.1:4318/api/widgets/overview", "intervalMs": 15000 }
   ],
-  "script": { "entry": "logic.js", "tickIntervalMs": 0 },
+  "script": { "entry": "logic.js", "tickIntervalMs": 2000 },
   "capsule": {
     "title": "Undef",
     "summary": "${$computed.activity}",
@@ -22,8 +22,8 @@
   "root": "panel",
   "elements": {
     "panel": {
-      "type": "Stack", "spacing": 10, "padding": "14,12,14,12",
-      "children": ["heading", "network", "load", "divider", "draft", "dispatch", "result", "links"]
+      "type": "Stack", "spacing": 8, "padding": "14,12,14,12",
+      "children": ["heading", "metrics", "previewHint", "sessions", "divider", "draft", "dispatch", "result", "links"]
     },
     "heading": { "type": "Grid", "columns": "*,Auto", "spacing": 6, "children": ["activity", "tunnel"] },
     "activity": {
@@ -34,27 +34,52 @@
       "type": "Badge", "column": 1, "variant": "pill",
       "tone": "${$computed.tone}", "text": "${$computed.tunnel}"
     },
+    "metrics": {
+      "type": "Stack", "spacing": 6, "when": "${!$computed.previewUntil}", "children": ["network", "load"]
+    },
     "network": { "type": "Text", "style": "mono", "text": "${$computed.network}" },
     "load": { "type": "Text", "color": "secondary", "text": "${$computed.load}" },
+    "previewHint": {
+      "type": "Text", "color": "secondary", "when": "${$computed.previewHint}", "text": "${$computed.previewHint}"
+    },
+    "sessions": {
+      "type": "List", "variant": "flush", "spacing": 3, "maxItems": 3,
+      "when": "${$computed.sessions.length > 0}", "items": "${$computed.sessions}", "itemTemplate": "session"
+    },
+    "session": { "type": "Grid", "columns": "Auto,*", "spacing": 6, "children": ["status", "title"] },
+    "status": {
+      "type": "Badge", "column": 0, "variant": "pill", "tone": "${$item.tone}", "text": "${$item.status}"
+    },
+    "title": {
+      "type": "Text", "column": 1, "style": "caption", "verticalAlignment": "center",
+      "text": "${$item.title}", "wrapText": false, "maxLines": 1
+    },
     "divider": { "type": "Divider" },
     "draft": { "type": "Input", "bind": "state.draft", "placeholder": "输入要交给 AI 的任务…" },
     "dispatch": { "type": "Grid", "columns": "*,*", "spacing": 8, "children": ["codex", "antigravity"] },
     "codex": {
       "type": "Button", "column": 0, "text": "发给 Codex", "variant": "accent",
-      "horizontalAlignment": "stretch", "onClick": { "type": "script.run", "fn": "sendCodex" }
+      "enabled": "${!$computed.sendId}", "horizontalAlignment": "stretch",
+      "onClick": { "type": "script.run", "fn": "sendCodex" }
     },
     "antigravity": {
       "type": "Button", "column": 1, "text": "发给 Antigravity",
-      "horizontalAlignment": "stretch", "onClick": { "type": "script.run", "fn": "sendAntigravity" }
+      "enabled": "${!$computed.sendId}", "horizontalAlignment": "stretch",
+      "onClick": { "type": "script.run", "fn": "sendAntigravity" }
     },
     "result": { "type": "Text", "text": "${$computed.result}", "style": "caption", "maxLines": 2 },
-    "links": { "type": "Grid", "columns": "*,*", "spacing": 8, "children": ["refresh", "open"] },
+    "links": { "type": "Grid", "columns": "*,*,*", "spacing": 6, "children": ["refresh", "preview", "open"] },
     "refresh": {
       "type": "Button", "column": 0, "text": "刷新状态", "horizontalAlignment": "stretch",
       "onClick": { "type": "source.refresh", "targetId": "overview" }
     },
+    "preview": {
+      "type": "Button", "column": 1, "text": "${$computed.previewUntil ? '隐藏标题' : '显示标题'}",
+      "tooltip": "临时显示最近 3 条会话标题，约 30 秒后隐藏", "horizontalAlignment": "stretch",
+      "onClick": { "type": "script.run", "fn": "togglePreview" }
+    },
     "open": {
-      "type": "Button", "column": 1, "text": "打开 Undef", "horizontalAlignment": "stretch",
+      "type": "Button", "column": 2, "text": "打开 Undef", "horizontalAlignment": "stretch",
       "onClick": { "type": "url.open", "url": "http://127.0.0.1:4318/" }
     }
   }

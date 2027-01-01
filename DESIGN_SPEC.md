@@ -64,7 +64,7 @@ Source reference: SymHost 3-theme palette (`defaultLight` / `obsidianDark` / `wa
 
 ### B. DeskBox-Style Real-Folder Desktop Boxes & Widgets (inspired by `Tianyu199509/DeskBox`)
 - Dedicated **桌面盒子 (`desktop`)** view (and standalone `/desktop.html` route) styled with translucent Win11 Fluent / SymHost Bento surfaces:
-  - **Real-Folder Boxes**: Directly bound to real directories on disk (defaults: user's `Desktop`, `%USERPROFILE%\.gemini\antigravity\scratch`, and user-configurable custom folder paths).
+  - **Real-Folder Boxes** bind directly to directories selected by the user, including the desktop.
     - Shows real files & folders with icons, sizes, modified times, instant filter, folder drill-down, create new text/markdown file, open folder in Windows Explorer (`explorer.exe`), and **"用 Codex / Antigravity 在此目录干活"** one-click launcher!
     - Zero proprietary file database: modifying files on disk reflects immediately; removing a box only removes the mapping, never deletes real files.
   - **Synced Productivity Widgets** (shared across Desktop View, Workbench, and Mobile PWA):
@@ -117,12 +117,12 @@ symhub-workbench/
 │       └── app.js             # Main shell controller & routing
 ├── integrations/
 │   ├── nodelane-island/
-│   │   ├── symhub_island.lua  # Ready-to-drop Lua plugin for official Wy2926/nodelane-island polling /api/island/summary
+│   │   ├── weidingyi_island.lua  # Bundled NodeLane Island plugin polling /api/island/summary?compact=1
 │   │   └── README.md
 │   └── deskbox/
-│       ├── symhub-widget/
+│       ├── weidingyi-workbench/
 │       │   ├── manifest.json  # Ready-to-use DeskBox custom widget manifest
-│       │   └── logic.js       # Polls SymHub local API for AI status & quick dispatch
+│       │   └── logic.js       # Undef widget metrics, temporary title previews and task dispatch
 │       └── README.md
 └── scripts/
     ├── phase1-setup.ps1       # Interactive Phase 1 installer/launcher for upstream sidecars (Tailscale, MeshCentral, Glances, DeskBox, NodeLane Island, Farfield, Porta)

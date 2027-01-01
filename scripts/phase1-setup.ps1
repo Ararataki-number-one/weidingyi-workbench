@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  SymHub Workbench - Phase 1 Interactive Upstream Sidecar Setup Helper
+  Undef - Phase 1 Interactive Upstream Sidecar Setup Helper
   Checks installed upstream tools and lets you selectively install or open official download pages.
   Never performs unattended installations without explicit user selection.
 #>
@@ -13,7 +13,7 @@ function Test-ToolCmd($cmd) {
 }
 
 Write-Host "`n============================================================" -ForegroundColor Cyan
-Write-Host "  SymHub Workbench · Phase 1 开源组件拼装与环境检查" -ForegroundColor Cyan
+Write-Host "  Undef · Phase 1 开源组件与环境检查" -ForegroundColor Cyan
 Write-Host "============================================================`n" -ForegroundColor Cyan
 
 $checks = @(
@@ -34,9 +34,9 @@ foreach ($item in $checks) {
 
 Write-Host "`n推荐融合的原生桌面 / Web 伴生项目（零 Fork 安装）：" -ForegroundColor Cyan
 Write-Host "  1) NodeLane Island (灵动岛)  : https://github.com/Wy2926/nodelane-island/releases"
-Write-Host "     -> 安装后把 integrations\nodelane-island\symhub_island.lua 拖入岛屿即可互通"
+Write-Host "     -> Undef 桌面版已内置插件。独立安装请参阅 integrations\nodelane-island\README.md"
 Write-Host "  2) DeskBox (真实文件夹桌面盒): https://github.com/Tianyu199509/DeskBox/releases"
-Write-Host "     -> 安装后导入 integrations\deskbox\symhub-widget\ 即可联动 AI 与电脑状态"
+Write-Host "     -> 在 Undef 设置中安装 AI 小组件。独立打包请参阅 integrations\deskbox\README.md"
 Write-Host "  3) MeshCentral (浏览器远控)  : npm install -g meshcentral && npx meshcentral"
 Write-Host "  4) Farfield (Codex 远程 Web) : https://github.com/achimala/farfield"
 Write-Host "  5) Porta (Antigravity PWA)   : https://github.com/L1M80/porta"
@@ -47,7 +47,7 @@ Write-Host "  [1] 安装 Tailscale（强烈推荐：手机安全连回家里电�
 Write-Host "  [2] 安装 Glances（完整硬件 REST API 采集器）"
 Write-Host "  [3] 后台快速启动 Glances Web API (http://127.0.0.1:61208)"
 Write-Host "  [4] 打开 NodeLane Island & DeskBox 官方 Release 下载页"
-Write-Host "  [5] 启动 SymHub Workbench 一体化工作台"
+Write-Host "  [5] 启动 Undef 工作台"
 Write-Host "  [Q] 退出"
 
 $choice = Read-Host "`n请输入选项"

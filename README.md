@@ -1,4 +1,4 @@
-# Undef · 个人 AI 工作台 v0.4.1
+# Undef · 个人 AI 工作台 v0.4.2
 
 **Undef** 在本机聚合 Codex 与 Antigravity 会话、任务和系统指标，也支持 Android 扫码配对、远程操作和可选的 Cloudflare Tunnel。
 

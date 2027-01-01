@@ -1,4 +1,4 @@
-const version = 'undef-shell-b8';
+const version = 'undef-shell-b9';
 const shell = [
   '/',
   '/index.html',

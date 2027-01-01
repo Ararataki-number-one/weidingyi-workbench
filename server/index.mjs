@@ -148,8 +148,11 @@ async function dailyCounters(path, provider, id, mtimeMs) {
 }
 
 function createUsageReader({
-  codexHome = join(homedir(), '.codex'), antigravityHome = join(homedir(), '.gemini', 'antigravity'),
+  codexHome = join(homedir(), '.codex'), antigravityHome, antigravityCliHome,
 }) {
+  const explicitAg = antigravityHome != null;
+  const agHome = antigravityHome ?? join(homedir(), '.gemini', 'antigravity');
+  const agCliHome = antigravityCliHome ?? (explicitAg ? null : join(homedir(), '.gemini', 'antigravity-cli'));
   const cache = new Map();
   let pending;
   async function collect() {
@@ -160,7 +163,8 @@ function createUsageReader({
       return { date, label: date.slice(5), tokens: 0, sessions: 0 };
     });
     const files = [], seen = new Set();
-    const sessions = join(codexHome, 'sessions'), brain = join(antigravityHome, 'brain');
+    const sessions = join(codexHome, 'sessions');
+    const brains = [join(agHome, 'brain'), ...(agCliHome && agCliHome !== agHome ? [join(agCliHome, 'brain')] : [])];
     async function consider(path, provider, id) {
       const info = await lstat(path).catch(() => null);
       if (info?.isFile() && info.mtimeMs >= first)
@@ -169,9 +173,11 @@ function createUsageReader({
     const rollouts = await readdir(sessions, { recursive: true, withFileTypes: true }).catch(() => []);
     await Promise.all(rollouts.filter(e => e.isFile() && /^rollout-.*\.jsonl$/.test(e.name))
       .map(e => consider(join(e.parentPath, e.name), 'codex')));
-    const conversations = await readdir(brain, { withFileTypes: true }).catch(() => []);
-    await Promise.all(conversations.filter(e => e.isDirectory()).map(e =>
-      consider(join(brain, e.name, '.system_generated', 'logs', 'transcript.jsonl'), 'antigravity', e.name)));
+    for (const brain of brains) {
+      const conversations = await readdir(brain, { withFileTypes: true }).catch(() => []);
+      await Promise.all(conversations.filter(e => e.isDirectory()).map(e =>
+        consider(join(brain, e.name, '.system_generated', 'logs', 'transcript.jsonl'), 'antigravity', e.name)));
+    }
     const current = new Set(files.map(file => file.path));
     for (const path of cache.keys()) if (!current.has(path)) cache.delete(path);
     for (const { path, provider, id, mtimeMs, size } of files.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
@@ -314,11 +320,53 @@ export function createServer(options = {}) {
   }
 
   let summaries = [], refreshing, lastRefresh = 0;
+  const seenSessions = new Map();
+  let sessionTrackerReady = false;
+  let recentSessionEvent = null;
+  let nativeBoxCount = 0, nativeBoxCheckedAt = 0;
+  const shortText = (text, max = 36) => [...String(text ?? '').slice(0, 512).replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
+    .trim().replace(/^#+\s*/, '')].slice(0, max).join('');
   const byTime = (a, b) => b.updatedAt.localeCompare(a.updatedAt);
   function combine(groups) {
     const rows = groups.flat().sort(byTime);
     Object.defineProperty(rows, 'hiddenSubagents', { value: groups[0].hiddenSubagents ?? 0 });
     return rows;
+  }
+  function trackSessionEvents(list) {
+    const activeKeys = new Set();
+    const nowIso = new Date().toISOString();
+    const recentJobs = sessionTrackerReady ? db.listJobs(20) : [];
+    for (const item of list) {
+      if (item.isSubagent) continue;
+      const key = item.provider + ':' + item.id;
+      activeKeys.add(key);
+      const prev = seenSessions.get(key);
+      seenSessions.set(key, { status: item.status, updatedAt: item.updatedAt, messageCount: item.messageCount || 0 });
+      if (!sessionTrackerReady) continue;
+      const finishedTransition = prev?.status === 'running' && item.status !== 'running';
+      const failedTransition = ['failed', 'error'].includes(item.status) && prev?.status !== item.status;
+      if (!finishedTransition && !failedTransition) continue;
+      // Avoid firing a duplicate alert if a Hub-launched job for this same session just completed.
+      const recentlyNotifiedByJob = recentJobs.some(j =>
+        j.provider === item.provider && j.sessionId === item.id &&
+        ['completed', 'failed', 'error', 'cancelled'].includes(j.status) &&
+        Date.now() - Date.parse(j.updatedAt || j.createdAt || '') < 150_000,
+      );
+      if (recentlyNotifiedByJob) continue;
+      const event = {
+        id: 'session:' + item.provider + ':' + item.id + ':' + item.updatedAt,
+        provider: item.provider,
+        sessionId: item.id,
+        title: shortText(item.title, 48) || (item.provider === 'codex' ? 'Codex 会话' : 'Antigravity 会话'),
+        preview: shortText(item.preview, 120),
+        status: ['failed', 'error'].includes(item.status) ? 'failed' : 'completed',
+        updatedAt: nowIso,
+      };
+      recentSessionEvent = event;
+      if (!closed) emit('ai_session_event', event);
+    }
+    for (const key of seenSessions.keys()) if (!activeKeys.has(key)) seenSessions.delete(key);
+    sessionTrackerReady = true;
   }
   function refreshSessions(maxAge = 0) {
     if (Date.now() - lastRefresh < maxAge) return Promise.resolve(summaries);
@@ -326,10 +374,28 @@ export function createServer(options = {}) {
       .then(groups => {
         summaries = combine(groups);
         lastRefresh = Date.now();
+        trackSessionEvents(summaries);
         if (clients.size && !closed) emit('island_update', island());
         return summaries;
       }).finally(() => { refreshing = null; });
     return refreshing;
+  }
+  async function refreshNativeBoxCount() {
+    if (Date.now() - nativeBoxCheckedAt < 15_000) return nativeBoxCount;
+    nativeBoxCheckedAt = Date.now();
+    try {
+      const st = await nativeDeskbox.getState();
+      if (st?.installed && Array.isArray(st.widgets)) {
+        nativeBoxCount = st.widgets.filter(w =>
+          w && w.visible !== false && !w.disabled && (w.mappedFolderPath || w.managedFolderName),
+        ).length;
+      } else {
+        nativeBoxCount = 0;
+      }
+    } catch {
+      nativeBoxCount = 0;
+    }
+    return nativeBoxCount;
   }
   function island(counts = db.counts(), compact = false) {
     const { cpu, memory, network } = system.getMetrics();
@@ -361,28 +427,41 @@ export function createServer(options = {}) {
   function islandFeed() {
     if (!feedDb) {
       feedDb = new DatabaseSync(join(dataDir, 'symhub.sqlite'), { readOnly: true });
-      const jobs = "SELECT id,provider,session_id,status FROM ai_jobs WHERE provider IN ('codex','antigravity') AND ";
+      const jobs = "SELECT id,provider,session_id,status,updated_at FROM ai_jobs WHERE provider IN ('codex','antigravity') AND ";
       firstRunning = feedDb.prepare(jobs + "status='running' ORDER BY created_at,rowid LIMIT 1");
       latestEvent = feedDb.prepare(jobs + "status IN ('completed','failed') AND updated_at BETWEEN ? AND ? ORDER BY updated_at DESC,rowid DESC LIMIT 1");
     }
     const now = Date.now();
     const active = firstRunning.get();
     const event = latestEvent.get(new Date(now - 60000).toISOString(), new Date(now).toISOString());
-    const short = text => [...String(text ?? '').slice(0, 512).replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
-      .trim().replace(/^#+\s*/, '')].slice(0, 36).join('');
     const job = row => {
-      if (!row) return { id: '', provider: '', title: '' };
+      if (!row) return { id: '', provider: '', sessionId: '', title: '' };
       const session = summaries.find(s => s.id === row.session_id && s.provider === row.provider);
-      return { id: row.id, provider: row.provider, title: short(session?.title) || (row.provider === 'codex' ? 'Codex 任务' : 'Antigravity 任务') };
+      return {
+        id: row.id, provider: row.provider, sessionId: row.session_id || '',
+        title: shortText(session?.title) || (row.provider === 'codex' ? 'Codex 任务' : 'Antigravity 任务'),
+      };
     };
+    const jobEventTime = event?.updated_at ? Date.parse(event.updated_at) || 0 : 0;
+    const sessionEventTime = recentSessionEvent?.updatedAt ? Date.parse(recentSessionEvent.updatedAt) || 0 : 0;
+    const useSessionEvent = Boolean(recentSessionEvent && now - sessionEventTime <= 60000 && sessionEventTime >= jobEventTime);
+    const lastEvent = useSessionEvent
+      ? {
+          id: recentSessionEvent.id,
+          provider: recentSessionEvent.provider,
+          sessionId: recentSessionEvent.sessionId,
+          title: shortText(recentSessionEvent.title),
+          status: recentSessionEvent.status,
+        }
+      : { ...job(event), status: event?.status ?? '' };
     const sessions = summaries.filter(s => !s.isSubagent).slice(0, 4).map(({ id, provider, status, title }) =>
-      ({ id: id.slice(0, 128), provider, status, title: short(title) }));
-    // Each polling client deduplicates by the same stable job id.
-    return { ...widgetMetrics(), activeJob: job(active), sessions, lastEvent: { ...job(event), status: event?.status ?? '' } };
+      ({ id: id.slice(0, 128), provider, status, title: shortText(title) }));
+    // Each polling client deduplicates by the same stable job/session event id.
+    return { ...widgetMetrics(), activeJob: job(active), sessions, lastEvent };
   }
   function overview() {
     const counts = db.counts();
-    return { ...island(counts), deskboxCount: deskbox.listBoxes().length, todos: counts.todos, notes: counts.notes,
+    return { ...island(counts), deskboxCount: nativeBoxCount || deskbox.listBoxes().length, todos: counts.todos, notes: counts.notes,
       upstreamUpdates: upstream.updateCount(), antigravity: antigravity.connectionStatus(),
       tunnel: tunnel.status(), meshcentral: meshcentral.status() };
   }
@@ -508,8 +587,14 @@ export function createServer(options = {}) {
           return reply({ ...island(db.counts(), true), tunnel: { ready, running } });
         }
         case '/api/overview':
-          await refreshSessions(10000);
+          await Promise.all([refreshSessions(10000), refreshNativeBoxCount()]);
           return reply({ ...overview(), codexReady: await cliReady() });
+        case '/api/ai/models':
+          return reply({
+            antigravity: await antigravity.listModels(),
+            codex: [{ id: '', label: 'Codex 默认模型' }],
+            connection: antigravity.connectionStatus(),
+          });
         case '/api/ai/sessions': {
           const provider = query.get('provider') || 'all';
           const q = query.get('q') || '', limit = limitOf(query);

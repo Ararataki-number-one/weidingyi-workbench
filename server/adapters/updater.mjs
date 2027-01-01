@@ -45,7 +45,9 @@ export function compareVersions(a, b) {
 
 const windows = process.platform === 'win32';
 const systemTool = name => windows ? join(process.env.SystemRoot, 'System32', name + '.exe') : name;
-let registryProxy;
+let registryProxy = '';
+let registryProxyAt = 0;
+let registryProxyPromise;
 async function readRegistryProxy() {
   const { stdout } = await promisify(execFile)(systemTool('reg'), [
     'query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
@@ -61,7 +63,15 @@ async function readRegistryProxy() {
 async function getProxy() {
   const env = process.env.HTTPS_PROXY || process.env.HTTP_PROXY;
   if (env || !windows) return env;
-  return registryProxy ??= readRegistryProxy().catch(() => '');
+  // Refresh Windows system proxy periodically so boot-time startups before a
+  // proxy client enables ProxyEnable never stay pinned to direct connections.
+  if (Date.now() - registryProxyAt < 10_000) return registryProxy;
+  registryProxyPromise ??= readRegistryProxy().catch(() => '').then(value => {
+    registryProxy = value;
+    registryProxyAt = Date.now();
+    return value;
+  }).finally(() => { registryProxyPromise = null; });
+  return registryProxyPromise;
 }
 
 // Stream stdout with backpressure. EOF alone does not imply a successful curl exit.

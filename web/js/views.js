@@ -422,8 +422,9 @@ function paintCockpit() {
   const recent = s.sessions.filter(item => Date.now() - Date.parse(item.updatedAt) < 86400000).length;
   $('#ovFeedSub').textContent = `${active} 个会话正在执行 · 24h 流转 ${recent} 个`;
   const jobs = s.jobs.filter(job => job.status === 'running').length;
+  const boxCount = s.summary.deskboxCount ?? s.boxes.length;
   $('#ovKpiStrip').innerHTML = [['活跃会话', active, '/ ' + recent], ['在岗服务', on, '/ 4 项'],
-    ['桌面盒子', s.boxes.length, '个'], ['运行中任务', Math.max(jobs, ai.runningJobs || 0), '项']]
+    ['桌面盒子', boxCount, '个'], ['运行中任务', Math.max(jobs, ai.runningJobs || 0), '项']]
     .map(([title, value, unit]) => `<div class="kpi-cell"><span>${title}</span><b>${value}<small>${unit}</small></b></div>`).join('');
   $('#ovServices').innerHTML = `<div class="big-stat">${on}<small> / 4 在岗</small></div>
     <div class="sub-kv service-list">${services.map(([name, ready]) =>
@@ -825,6 +826,7 @@ function ai(main, { cwd, draft }) {
               <option value="new">Codex · 新任务</option>
               <option value="ag" ${a?.provider === 'antigravity' ? 'selected' : ''}>Antigravity${a?.provider === 'antigravity' ? ' · 继续' : ' · 新建'}</option>
             </select>
+            <select class="comp-select" aria-label="Antigravity 模型" name="model" ${a?.provider === 'antigravity' ? '' : 'hidden'}>${(s.aiModels?.antigravity || [{ id: '', label: 'Antigravity 默认模型' }]).map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('')}</select>
           </div>
           <div class="composer-right">
             <span class="comp-hint">Ctrl + ↵</span>
@@ -843,7 +845,7 @@ function ai(main, { cwd, draft }) {
   connectionBadge();
   jobsUI();
   const form = $('#composer'),
-    { mode, cwd: field, prompt } = form.elements,
+    { mode, model: modelField, cwd: field, prompt } = form.elements,
     submit = $('.primary', form),
     extra = $('#composer-extra'),
     toggleExtra = $('#toggle-extra'),
@@ -858,7 +860,7 @@ function ai(main, { cwd, draft }) {
   };
   mode.onchange = () => {
     const isAg = mode.value === 'ag';
-    field.hidden = $('#folders').hidden = isAg;
+    if (modelField) modelField.hidden = !isAg;
   };
   mode.onchange();
   if (draft) prompt.value = draft;
@@ -870,8 +872,9 @@ function ai(main, { cwd, draft }) {
     e.preventDefault();
     if (!prompt.value.trim() || submit.disabled) return;
     const body = { provider: mode.value === 'ag' ? 'antigravity' : 'codex', prompt: prompt.value };
-    if (body.provider === 'codex' && field.value) body.cwd = field.value;
+    if (field.value) body.cwd = field.value;
     if (body.provider === 'antigravity' && a?.provider === 'antigravity') body.conversationId = a.id;
+    if (body.provider === 'antigravity' && modelField?.value) body.model = modelField.value;
     if (['queue', 'exec'].includes(mode.value))
       Object.assign(body, { sessionId: a.id, mode: mode.value });
     submit.disabled = true;

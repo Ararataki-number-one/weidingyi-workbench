@@ -1,16 +1,71 @@
+import { execFile, spawn } from 'node:child_process';
 import { open, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const provider = 'antigravity';
-const setup = '本地会话记录可直接浏览；如需从 Undef 实时向 Antigravity 发送消息，请在「机房与设置」配置本机 Antigravity 服务地址与 CSRF Token。';
+const setup = '本地会话记录可直接浏览；安装并登录官方 agy CLI 即可零配置实时发消息，或在「机房与设置」配置本机 Antigravity 服务地址与 CSRF Token。';
 const unavailable = 'Antigravity 服务暂时不可用。' + setup;
 const badRequest = message => Object.assign(new Error(message), { statusCode: 400 });
 const asText = value => typeof value === 'string' ? value.trim() : '';
 const snippet = (value, length) => value.replace(/\s+/g, ' ').trim().slice(0, length);
 const zeroTokens = () => ({ input: 0, output: 0, cacheRead: 0 });
 const iso = ms => new Date(ms).toISOString();
+
+const defaultModels = [
+  { id: '', label: 'Antigravity 默认模型' },
+  { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+  { id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)' },
+  { id: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)' },
+  { id: 'gemini-4-hydrogen-high', label: 'Gemini Hydrogen (High)' },
+  { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+  { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+];
+
+// Never invoke a .cmd/.ps1 shim with untrusted arguments.
+async function findAgyCli(executable) {
+  if (executable === false) return null;
+  const candidates = [];
+  if (executable) candidates.push(executable);
+  else {
+    const paths = (process.env.PATH || '').split(delimiter).map(dir => dir.replace(/^"|"$/g, ''));
+    if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+      paths.push(join(process.env.LOCALAPPDATA, 'agy', 'bin'));
+    }
+    for (const dir of paths.filter(isAbsolute)) {
+      if (process.platform === 'win32') candidates.push(join(dir, 'agy.exe'));
+      else candidates.push(join(dir, 'agy'));
+    }
+  }
+  for (const path of candidates) {
+    if (!isAbsolute(path) || !(await stat(path).catch(() => null))?.isFile()) continue;
+    if (/\.[cm]?js$/i.test(path)) return { command: process.execPath, args: [path] };
+    if (process.platform !== 'win32' || /\.exe$/i.test(path)) return { command: path, args: [] };
+  }
+  return null;
+}
+
+function probeCli(cli, args, timeout = 5000) {
+  return new Promise(resolve => {
+    if (!cli) return resolve('');
+    execFile(cli.command, [...cli.args, ...args], { windowsHide: true, timeout, maxBuffer: 256 * 1024 },
+      (error, out) => resolve(error ? '' : out.trim()));
+  });
+}
+
+async function killTree(child) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return false;
+  if (process.platform === 'win32') {
+    const exe = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    return new Promise((resolve, reject) => {
+      execFile(exe, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 },
+        error => error ? reject(error) : resolve(true));
+    });
+  }
+  process.kill(-child.pid, 'SIGKILL');
+  return true;
+}
 
 function cleanInput(value) {
   const content = asText(value);
@@ -37,6 +92,7 @@ function readTitles(path) {
 async function parseTranscript(file, full = false) {
   const session = {
     id: file.id, provider, title: '', model: '', messageCount: 0, preview: '', tokens: zeroTokens(),
+    source: file.source || 'app',
   };
   const messages = [];
   const body = [];
@@ -115,41 +171,106 @@ function liveSummary(id, live) {
 }
 
 export function createAntigravityAdapter({
-  antigravityHome = join(homedir(), '.gemini', 'antigravity'), config = {}, db, emit = () => {},
+  antigravityHome, antigravityCliHome, agyExecutable, config = {}, db, emit = () => {},
   fetchImpl = globalThis.fetch,
 } = {}) {
-  const home = resolve(antigravityHome);
-  const brain = join(home, 'brain');
+  const explicitHome = antigravityHome != null;
+  const home = resolve(antigravityHome ?? join(homedir(), '.gemini', 'antigravity'));
+  const cliHome = antigravityCliHome
+    ? resolve(antigravityCliHome)
+    : explicitHome
+      ? null
+      : resolve(join(homedir(), '.gemini', 'antigravity-cli'));
+  const allowHostCli = agyExecutable !== undefined ? agyExecutable : (explicitHome && !antigravityCliHome ? false : undefined);
+  const homes = [
+    { dir: home, brain: join(home, 'brain'), source: 'app' },
+    ...(cliHome && cliHome !== home ? [{ dir: cliHome, brain: join(cliHome, 'brain'), source: 'cli' }] : []),
+  ];
   const cache = new Map();
   const pending = new Map();
   const controller = new AbortController();
   const sending = new Map();
+  const children = new Map();
   let closed = false;
   let connection = { connected: false, message: '尚未检查 Antigravity 连接。' };
-  let titles = new Map(), titleVersion;
+  let cliInfo = null;
+  let cliProbing = null;
+  let modelsCache = null;
+  let modelsAt = 0;
+  const titleStores = new Map();
+
+  async function ensureCli() {
+    if (allowHostCli === false) return null;
+    if (cliInfo && cliInfo.checkedAt && Date.now() - cliInfo.checkedAt < 60_000) return cliInfo;
+    cliProbing ??= (async () => {
+      const cli = await findAgyCli(allowHostCli);
+      const version = cli ? await probeCli(cli, ['--version'], 4000) : '';
+      cliInfo = { cli, version, checkedAt: Date.now() };
+      return cliInfo;
+    })().finally(() => { cliProbing = null; });
+    return cliProbing;
+  }
+  if (allowHostCli !== false) ensureCli().catch(() => {});
 
   // Opening the optional database is synchronous. Re-read it only when its
   // main file or WAL changes, and retry on the next request after a lock.
   async function getTitles() {
-    const path = join(home, 'conversation_summaries.db');
-    const [main, wal] = await Promise.all([path, path + '-wal'].map(file => stat(file).catch(() => null)));
-    if (!main) return new Map();
-    const version = [main.mtimeMs, main.size, wal?.mtimeMs, wal?.size].join(':');
-    if (titleVersion === version) return titles;
-    const next = readTitles(path);
-    if (!next) return new Map();
-    titleVersion = version;
-    titles = next;
-    return titles;
+    const merged = new Map();
+    for (const root of homes) {
+      const path = join(root.dir, 'conversation_summaries.db');
+      const [main, wal] = await Promise.all([path, path + '-wal'].map(file => stat(file).catch(() => null)));
+      if (!main) continue;
+      const version = [main.mtimeMs, main.size, wal?.mtimeMs, wal?.size].join(':');
+      const prior = titleStores.get(path);
+      let map = prior?.version === version ? prior.map : null;
+      if (!map) {
+        map = readTitles(path);
+        if (map) titleStores.set(path, { version, map });
+      }
+      if (map) for (const [k, v] of map) if (v && !merged.has(k)) merged.set(k, v);
+    }
+    return merged;
   }
 
   function credentials() {
-    const address = config.antigravity?.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS;
-    const token = config.antigravity?.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN;
+    const cfgAddr = config.antigravity?.lsAddress;
+    const cfgToken = config.antigravity?.csrfToken;
+    if (cfgAddr && cfgToken) return { address: cfgAddr, token: cfgToken };
+    if (agyExecutable !== undefined) return null;
+    const address = process.env.ANTIGRAVITY_LS_ADDRESS;
+    const token = process.env.ANTIGRAVITY_CSRF_TOKEN;
     return address && token ? { address, token } : null;
   }
   function connectionStatus() {
-    return credentials() ? { configured: true, ...connection } : { configured: false, connected: false, message: setup };
+    if (credentials()) return { configured: true, mode: 'connect', ...connection };
+    if (cliInfo?.cli) {
+      return {
+        configured: true,
+        connected: true,
+        mode: 'cli',
+        cliVersion: cliInfo.version || '',
+        message: '已连接本机 Antigravity CLI' + (cliInfo.version ? ' (agy ' + cliInfo.version + ')' : ' (agy)'),
+      };
+    }
+    return { configured: false, connected: false, mode: 'none', message: setup };
+  }
+
+  async function listModels() {
+    if (modelsCache && Date.now() - modelsAt < 600_000) return modelsCache;
+    const info = await ensureCli();
+    if (!info?.cli) return defaultModels;
+    const raw = await probeCli(info.cli, ['models'], 10_000);
+    const parsed = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const m = /^([a-z0-9][a-z0-9._:-]{1,96})\t+(.+)$/i.exec(line.trim());
+      if (m) parsed.push({ id: m[1], label: m[2].trim() });
+    }
+    if (parsed.length) {
+      modelsCache = [{ id: '', label: 'Antigravity 默认模型' }, ...parsed];
+      modelsAt = Date.now();
+      return modelsCache;
+    }
+    return defaultModels;
   }
 
   async function request(method, payload, signal = controller.signal) {
@@ -215,19 +336,29 @@ export function createAntigravityAdapter({
   }
 
   async function discover(onlyId) {
-    const entries = await readdir(brain, { withFileTypes: true }).catch(() => []);
-    const files = await Promise.all(entries.filter(e => e.isDirectory() && (!onlyId || onlyId === e.name)).map(async e => {
-      const path = join(brain, e.name, '.system_generated', 'logs', 'transcript.jsonl');
-      const st = await stat(path).catch(() => null);
-      return st?.isFile() && { id: e.name, path, size: st.size, birthtimeMs: st.birthtimeMs, mtimeMs: st.mtimeMs };
-    }));
-    return files.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const byId = new Map();
+    for (const root of homes) {
+      const entries = await readdir(root.brain, { withFileTypes: true }).catch(() => []);
+      const files = await Promise.all(entries.filter(e => e.isDirectory() && (!onlyId || onlyId === e.name)).map(async e => {
+        const path = join(root.brain, e.name, '.system_generated', 'logs', 'transcript.jsonl');
+        const st = await stat(path).catch(() => null);
+        return st?.isFile() && {
+          id: e.name, path, source: root.source, size: st.size, birthtimeMs: st.birthtimeMs, mtimeMs: st.mtimeMs,
+        };
+      }));
+      for (const file of files.filter(Boolean)) {
+        const prev = byId.get(file.id);
+        if (!prev || file.mtimeMs > prev.mtimeMs) byId.set(file.id, file);
+      }
+    }
+    return [...byId.values()].sort((a, b) => b.mtimeMs - a.mtimeMs);
   }
 
   async function summary(file, title, live) {
     const name = asText(live?.title) || asText(live?.annotations?.title) || title || '';
     const previous = cache.get(file.id);
-    if (previous && previous.mtimeMs === file.mtimeMs && previous.size === file.size && previous.name === name) {
+    if (previous && previous.path === file.path && previous.mtimeMs === file.mtimeMs &&
+        previous.size === file.size && previous.name === name) {
       return previous.session;
     }
     if (pending.has(file.id)) return pending.get(file.id);
@@ -237,7 +368,7 @@ export function createAntigravityAdapter({
       db?.indexDocument({
         id: file.id, kind: 'session', provider, title: name || session.title || file.id, body, updatedAt: session.updatedAt,
       });
-      cache.set(file.id, { size: file.size, mtimeMs: file.mtimeMs, session, name });
+      cache.set(file.id, { path: file.path, size: file.size, mtimeMs: file.mtimeMs, session, name });
       return session;
     }).finally(() => pending.delete(file.id));
     pending.set(file.id, reading);
@@ -245,7 +376,7 @@ export function createAntigravityAdapter({
   }
 
   async function listSessions({ limit = 80, q = '' } = {}) {
-    const [files, live, titles] = await Promise.all([discover(), liveById(), getTitles()]);
+    const [files, live, titles] = await Promise.all([discover(), liveById(), getTitles(), ensureCli()]);
     if (closed) return [];
     const ids = new Set(files.map(f => f.id));
     for (const id of cache.keys()) {
@@ -279,9 +410,7 @@ export function createAntigravityAdapter({
     return merge(session, titles.get(id), item, file?.mtimeMs ?? 0, db?.runningSessionIds(provider));
   }
 
-  async function sendMessage({ prompt, title, model, tags, conversationId }) {
-    if (!asText(prompt)) throw badRequest('A text prompt is required.');
-    if (!credentials()) return { jobId: null, status: 'not_configured', message: setup };
+  async function buildCarryOverPrompt(conversationId, prompt, title) {
     let effectivePrompt = prompt;
     let effectiveTitle = title;
     if (conversationId) {
@@ -298,34 +427,189 @@ export function createAntigravityAdapter({
         }
       }
     }
-    const job = db?.createJob({ provider, sessionId: conversationId, prompt, status: 'running' });
-    const pending = new AbortController();
+    return { effectivePrompt, effectiveTitle };
+  }
+
+  async function sendViaCli({ prompt, title, model, conversationId, sessionId, cwd, approvalMode }) {
+    const info = await ensureCli();
+    if (!info?.cli) return { jobId: null, status: 'not_configured', message: setup };
+    const targetId = asText(conversationId || sessionId);
+    if (targetId && !/^[\w][\w.-]{0,127}$/.test(targetId)) throw badRequest('Invalid Antigravity conversation id.');
+    const safeModel = asText(model);
+    if (safeModel && !/^[\w][\w.:-]{0,127}$/.test(safeModel)) throw badRequest('Invalid Antigravity model id.');
+    let effectiveCwd = cwd || config.workspaceRoot || '';
+    if (effectiveCwd) {
+      if (typeof effectiveCwd !== 'string' || !isAbsolute(effectiveCwd) || /^[/\\]{2}/.test(effectiveCwd) ||
+          !(await stat(effectiveCwd).catch(() => null))?.isDirectory()) {
+        throw badRequest('Specify an existing local workspace directory.');
+      }
+    } else {
+      effectiveCwd = homedir();
+    }
+
+    const canNativeResume = Boolean(
+      targetId && cliHome &&
+      (await stat(join(cliHome, 'brain', targetId, '.system_generated', 'logs', 'transcript.jsonl')).catch(() => null))?.isFile(),
+    );
+    const { effectivePrompt } = canNativeResume
+      ? { effectivePrompt: prompt }
+      : await buildCarryOverPrompt(targetId, prompt, title);
+
+    const args = ['--output-format', 'stream-json', '--mode', approvalMode === 'safe' ? 'accept-edits' : 'auto'];
+    if (safeModel) args.push('--model', safeModel);
+    if (canNativeResume) args.push('--resume', targetId);
+    args.push('-p=' + effectivePrompt);
+
+    if (closed) throw Object.assign(new Error('Antigravity adapter closed.'), { statusCode: 503 });
+    const job = db?.createJob({
+      provider, sessionId: canNativeResume ? targetId : null, cwd: effectiveCwd, prompt, status: 'running',
+    });
+    if (job) emit('ai_job_update', job);
+
+    const logs = { output: '', error: '' };
+    let resolvedSessionId = canNativeResume ? targetId : '';
+    let resultError = '';
+    let stdoutBuf = '';
+    let finished = false;
+    let child;
+    const done = Promise.withResolvers();
+    const entry = { finish, done: done.promise };
+
+    function pushUpdate(patch = {}) {
+      if (!job || finished || closed) return;
+      const update = { ...patch };
+      if (resolvedSessionId) update.sessionId = resolvedSessionId;
+      emit('ai_job_update', db.updateJob(job.id, update));
+    }
+
+    function parseLine(line) {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let msg;
+      try { msg = JSON.parse(trimmed); } catch {
+        logs.output = (logs.output + trimmed + '\n').slice(-1024 * 1024);
+        pushUpdate({ output: logs.output });
+        return;
+      }
+      const cid = msg.conversation_id || msg.step_update?.conversation_id || msg.result?.conversation_id;
+      if (typeof cid === 'string' && cid && cid !== resolvedSessionId) {
+        resolvedSessionId = cid;
+        pushUpdate({ sessionId: cid });
+      }
+      if (msg.event === 'step_update' && msg.step_update) {
+        const delta = msg.step_update.text_delta;
+        if (typeof delta === 'string' && delta) {
+          logs.output = (logs.output + delta).slice(-1024 * 1024);
+          pushUpdate({ output: logs.output });
+        }
+      } else if (msg.event === 'result' && msg.result) {
+        if (typeof msg.result.response === 'string' && msg.result.response && !logs.output.trim()) {
+          logs.output = msg.result.response.slice(-1024 * 1024);
+        }
+        if (msg.result.status && msg.result.status !== 'SUCCESS') {
+          resultError = asText(msg.result.error) || asText(msg.result.message) || String(msg.result.status);
+        }
+      }
+    }
+
+    function finish(code, error, forcedStatus) {
+      if (finished || closed) return;
+      finished = true;
+      if (job) children.delete(job.id);
+      if (stdoutBuf.trim()) parseLine(stdoutBuf);
+      stdoutBuf = '';
+      const extraError = [error, resultError].filter(Boolean).join('\n');
+      if (extraError) logs.error = (logs.error ? logs.error + '\n' : '') + extraError;
+      const status = forcedStatus || (code === 0 && !resultError ? 'completed' : 'failed');
+      if (job) {
+        emit('ai_job_update', db.updateJob(job.id, {
+          output: logs.output,
+          error: status === 'completed' ? '' : logs.error,
+          exitCode: code,
+          status,
+          ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
+        }));
+      }
+      done.resolve(status);
+    }
+
+    try {
+      const env = { ...process.env };
+      delete env.ANTIGRAVITY_CSRF_TOKEN;
+      child = spawn(info.cli.command, [...info.cli.args, ...args], {
+        shell: false, cwd: effectiveCwd, env, detached: process.platform !== 'win32',
+        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      entry.child = child;
+      if (job) children.set(job.id, entry);
+      child.stdout.setEncoding('utf8').on('data', chunk => {
+        if (finished || closed) return;
+        stdoutBuf += chunk;
+        const lines = stdoutBuf.split(/\r?\n/);
+        stdoutBuf = lines.pop();
+        for (const line of lines) parseLine(line);
+      });
+      child.stderr.setEncoding('utf8').on('data', chunk => {
+        if (finished || closed) return;
+        logs.error = (logs.error + chunk).slice(-256 * 1024);
+      });
+      child.once('error', err => finish(null, 'Antigravity CLI 启动失败: ' + err.code));
+      child.once('close', async (code, signal) => {
+        if (await entry.stopping) finish(code, null, 'cancelled');
+        else finish(code, signal);
+      });
+    } catch (err) {
+      finish(null, 'Antigravity CLI 启动失败: ' + err.code);
+    }
+    const message = canNativeResume
+      ? '已通过 Antigravity CLI 原地继续当前会话。'
+      : targetId
+        ? '已携带原会话上下文通过 Antigravity CLI 开启可续聊会话。'
+        : '已通过 Antigravity CLI 创建新会话。';
+    return {
+      jobId: job?.id ?? null,
+      status: finished ? 'failed' : 'running',
+      ...(resolvedSessionId ? { sessionId: resolvedSessionId, conversationId: resolvedSessionId } : {}),
+      mode: 'cli',
+      message,
+    };
+  }
+
+  async function sendMessage({ prompt, title, model, tags, conversationId, sessionId, cwd, approvalMode }) {
+    if (!asText(prompt) || prompt.includes('\0')) throw badRequest('A text prompt is required.');
+    if (!credentials()) {
+      return sendViaCli({ prompt, title, model, conversationId, sessionId, cwd, approvalMode });
+    }
+    const targetId = asText(conversationId || sessionId);
+    const { effectivePrompt, effectiveTitle } = await buildCarryOverPrompt(targetId, prompt, title);
+    const job = db?.createJob({ provider, sessionId: targetId || null, prompt, status: 'running' });
+    const abortCtrl = new AbortController();
     if (job) {
-      sending.set(job.id, pending);
+      sending.set(job.id, abortCtrl);
       emit('ai_job_update', job);
     }
     let id, error;
     try {
-      const result = await createConversation({ title: effectiveTitle, model, prompt: effectivePrompt, tags }, pending.signal);
+      const result = await createConversation({ title: effectiveTitle, model, prompt: effectivePrompt, tags }, abortCtrl.signal);
       id = result?.conversationId || result?.conversation?.conversationId || result?.conversation?.id || result?.id;
       if (typeof id !== 'string' || !id) error = 'ConversationService returned no conversation id. Check Antigravity before retrying.';
     } catch {
-      error = pending.signal.aborted ? '已中止本机发送请求，请在 Antigravity 核实是否已接收。' : unavailable;
+      error = abortCtrl.signal.aborted ? '已中止本机发送请求，请在 Antigravity 核实是否已接收。' : unavailable;
     } finally {
       if (job) sending.delete(job.id);
     }
-    const status = error ? (pending.signal.aborted ? 'cancelled' : 'failed') : 'completed';
+    const status = error ? (abortCtrl.signal.aborted ? 'cancelled' : 'failed') : 'completed';
     if (job && !closed) emit('ai_job_update', db.updateJob(job.id, error ? { status, error } : {
       status, sessionId: id, output: 'Created Antigravity conversation ' + id,
     }));
     if (error) return { jobId: job?.id ?? null, status, message: error };
-    const message = conversationId ? '已携带原会话上下文在 Antigravity 开启续聊会话。' : '已在 Antigravity 创建新会话。';
+    const message = targetId ? '已携带原会话上下文在 Antigravity 开启续聊会话。' : '已在 Antigravity 创建新会话。';
     return { jobId: job?.id ?? null, status, conversationId: id, sessionId: id, message };
   }
 
   async function smokeTest() {
-    const readable = await readdir(brain).then(() => true, () => false);
-    await listLiveConversations();
+    const readable = await readdir(join(home, 'brain')).then(() => true, () => false);
+    await Promise.all([listLiveConversations(), ensureCli()]);
     const { connected, message } = connectionStatus();
     return {
       passed: readable || connected, status: readable && connected ? 'ok' : readable || connected ? 'degraded' : 'failed',
@@ -333,22 +617,38 @@ export function createAntigravityAdapter({
     };
   }
 
-  function cancelJob(id) {
+  async function cancelJob(id) {
     const job = db?.getJob(id);
     if (!job) throw Object.assign(new Error('Job not found'), { statusCode: 404 });
-    if (job.status !== 'running') return { ok: true, status: job.status, alreadyFinished: true };
-    const pending = sending.get(id);
-    if (!pending) throw Object.assign(new Error('没有可中止的本机发送请求'), { statusCode: 409 });
-    pending.abort();
+    if (!['running', 'pending', 'queued'].includes(job.status)) return { ok: true, status: job.status, alreadyFinished: true };
+    const entry = children.get(id);
+    if (entry) {
+      entry.stopping ??= killTree(entry.child).catch(() => false);
+      if (!await entry.stopping) {
+        entry.stopping = null;
+        if (entry.child.exitCode != null || entry.child.signalCode != null) {
+          return { ok: true, status: await entry.done, alreadyFinished: true };
+        }
+        throw Object.assign(new Error('Could not terminate Antigravity CLI process tree'), { statusCode: 503 });
+      }
+      return { ok: true, status: await entry.done };
+    }
+    const abortCtrl = sending.get(id);
+    if (!abortCtrl) throw Object.assign(new Error('没有可中止的本机发送请求'), { statusCode: 409 });
+    abortCtrl.abort();
     return { ok: true, status: 'cancelled' };
   }
 
   function close() {
+    for (const { child, finish, stopping } of children.values()) {
+      finish(null, 'Undef 已停止，Antigravity CLI 尚未退出。', 'cancelled');
+      if (!stopping) killTree(child).catch(() => child?.kill());
+    }
     closed = true;
     controller.abort();
   }
   return {
-    listSessions, getSession, sendMessage, cancelJob, smokeTest, close,
+    listSessions, getSession, sendMessage, cancelJob, smokeTest, close, listModels,
     listLiveConversations, createConversation, updateConversation, connectionStatus,
   };
 }

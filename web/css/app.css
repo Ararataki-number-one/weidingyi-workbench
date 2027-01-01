@@ -2337,6 +2337,10 @@ body[data-mode='island'] { background: transparent; }
   }
   .ai-tabbar {
     padding: 0 8px;
+    gap: 6px;
+  }
+  .ag-inline {
+    display: none;
   }
   .thread-head {
     padding: 8px 12px;

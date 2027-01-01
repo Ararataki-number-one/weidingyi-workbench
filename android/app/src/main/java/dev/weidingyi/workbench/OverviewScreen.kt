@@ -45,7 +45,8 @@ fun OverviewScreen() {
         when (it.name) {
             "metrics" -> metrics = it.data
             "state_update",
-            "clipboard_update" -> revision++
+            "clipboard_update",
+            "ai_session_event" -> revision++
             "ai_job_update" -> if (it.data.jobData().finished()) revision++
         }
     }
@@ -135,7 +136,8 @@ fun OverviewScreen() {
                 mesh.s("configured") == "true" -> "离线"
                 else -> "未配置"
             }
-            Hint("隧道 $route   ·   MeshCentral $sidecar")
+            val agReady = state.o("antigravity").s("connected") == "true"
+            Hint("隧道 $route   ·   MeshCentral $sidecar   ·   AG ${if (agReady) "在岗" else "只读"}")
             HorizontalDivider(color = p.line)
             Text("触屏控屏  ›", color = p.running, fontSize = 14.sp)
         }

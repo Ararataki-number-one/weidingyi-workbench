@@ -580,6 +580,11 @@ function listen() {
       emit('live');
     },
     ai_job_update: jobUpdate,
+    ai_session_event: (ev) => {
+      emit('sessions');
+      if (ev?.sessionId && ev.sessionId === s.selected?.id) refreshConversation().catch(report);
+      if (ev?.title) toast(`${ev.provider === 'antigravity' ? 'Antigravity' : 'Codex'} ${ev.status === 'failed' ? '异常' : '完成'} · ${ev.title}`);
+    },
     clipboard_update: refreshWidgets,
     state_update: ({ key: name, value }) => {
       if (name === 'desktop' && !saving && !pending) layout(value);
@@ -703,9 +708,10 @@ async function start() {
       api('ai/jobs'),
       api('config'),
       s.health.auth.local ? api('auth/pairing') : null,
+      api('ai/models').catch(() => null),
     ]);
     if ($('#login').open) return;
-    const [desktop, summary, m, prod, list, boxes, jobs, config, pairing] = results.map(
+    const [desktop, summary, m, prod, list, boxes, jobs, config, pairing, aiModels] = results.map(
       (r) => r.value,
     );
     const dirty = localStorage.getItem(key + '.dirty');
@@ -723,6 +729,7 @@ async function start() {
       jobs: jobs?.jobs || [],
       config: config || {},
       pairing,
+      aiModels: aiModels || {},
     });
     if (m) metrics(m);
     chrome();

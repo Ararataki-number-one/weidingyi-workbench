@@ -2,7 +2,7 @@
 ==IslandPlugin==
 @id weidingyi-island
 @name Undef
-@version 0.5.2
+@version 0.5.3
 @api 1
 @min_host 0.4.15
 @description AI 会话、任务提醒与本机算力
@@ -43,8 +43,13 @@ ffi.cdef[[
 
 local hub = "http://127.0.0.1:4318/"
 local routes = { ai = true, overview = true, desktop = true, island = true, remote = true }
-local function open(route)
-  if routes[route] then shell.ShellExecuteA(nil, "open", hub .. "#" .. route, nil, nil, 1) end
+local function open(route, sub)
+  if not routes[route] then return end
+  local target = hub .. "#" .. route
+  if type(sub) == "string" and #sub > 0 and #sub <= 160 and sub:match("^[%w_%-%.:/]+$") then
+    target = target .. "/" .. sub
+  end
+  shell.ShellExecuteA(nil, "open", target, nil, nil, 1)
 end
 
 -- LuaJIT has no standard utf8 module. Decode JSON escapes, including surrogate pairs.
@@ -343,10 +348,15 @@ local function notify(event)
   local success = event.status == "completed"
   if not success and event.status ~= "failed" and event.status ~= "error" then return end
   local label = (providers[event.provider] or "AI") .. (success and " 任务完成" or " 任务异常")
+  local target_sub = nil
+  if providers[event.provider] and type(event.sessionId) == "string" and #event.sessionId > 0
+      and #event.sessionId <= 128 and event.sessionId:match("^[%w_%-%.:]+$") then
+    target_sub = event.provider .. "/" .. event.sessionId
+  end
   if alert then alert:dismiss() end
   alert = island.alert {
     channel = "alerts", duration = 5, accent = success and colors.positive or colors.destructive,
-    view = alert_view(label, title(event)), on_click = function() open("ai") end,
+    view = alert_view(label, title(event)), on_click = function() open("ai", target_sub) end,
     on_end = function() alert = nil end,
   }
 end

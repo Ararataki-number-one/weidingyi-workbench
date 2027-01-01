@@ -153,7 +153,11 @@ fun AiScreen(setMode: (ThemeMode) -> Unit) {
     val theme = p
     var revision by remember { mutableIntStateOf(0) }
     var activeFilter by remember { mutableStateOf(InboxFilter.All) }
-    watchEvents { if (it.name == "ai_job_update" && it.data.jobData().finished()) revision++ }
+    watchEvents {
+        if ((it.name == "ai_job_update" && it.data.jobData().finished()) || it.name == "ai_session_event") {
+            revision++
+        }
+    }
     val sessions = remote("ai/sessions?provider=all&q=&limit=60", revision, 15000)
     val jobs = remote("ai/jobs", revision, 8000)
     val rows = remember(sessions, jobs) {
@@ -331,6 +335,7 @@ fun SessionDetailScreen(chat: Chat) {
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf(chat.prompt) }
     var provider by remember { mutableStateOf(chat.provider) }
+    var selectedModel by remember { mutableStateOf("") }
     var cwd by remember { mutableStateOf(chat.cwd) }
     var id by remember { mutableStateOf(chat.id) }
     var mode by remember { mutableStateOf("queue") }
@@ -363,6 +368,13 @@ fun SessionDetailScreen(chat: Chat) {
         if (data.finished()) refresh++
     }
     watchEvents { event ->
+        if (event.name == "ai_session_event") {
+            val sid = event.data.s("sessionId")
+            if (sid.isNotBlank() && sid == id && event.data.s("provider", provider) == provider) {
+                refresh++
+            }
+            return@watchEvents
+        }
         val data = event.data.jobData()
         if (event.name == "ai_job_update" && data.jobId().isNotEmpty()) {
             val sameSession =
@@ -399,11 +411,16 @@ fun SessionDetailScreen(chat: Chat) {
                     "provider" to provider,
                     "sessionId" to id.ifBlank { null },
                     "conversationId" to id.takeIf { it.isNotBlank() && provider == "antigravity" },
+                    "model" to selectedModel.takeIf { it.isNotBlank() && provider == "antigravity" },
                     "cwd" to cwd.ifBlank { null },
                     "prompt" to prompt,
                     "mode" to mode.takeIf { provider == "codex" },
                     "approvalMode" to if (auto) "auto" else "safe",
                 ))
+                if (reply.s("status") == "not_configured") {
+                    c.tip(reply.s("message", "当前 AI 服务未连接"))
+                    return@launchTask
+                }
                 val nextJob = reply.s("jobId", reply.o("job").jobId())
                 if (nextJob.isBlank() || job != nextJob || !live.finished()) {
                     job = nextJob
@@ -418,6 +435,22 @@ fun SessionDetailScreen(chat: Chat) {
                 refresh++
             } finally { busy = false }
         }
+    }
+
+    val modelsResp = remote("ai/models", optional = true)
+    val agModels = remember(modelsResp) {
+        modelsResp.rows("antigravity")
+            .map { it.s("id") to it.s("label").ifBlank { it.s("id") } }
+            .ifEmpty {
+                listOf(
+                    "" to "默认模型",
+                    "gemini-4-neon-high" to "Gemini Neon (High)",
+                    "gemini-4-carbon-high" to "Gemini Carbon (High)",
+                    "gemini-4-hydrogen-high" to "Gemini Hydrogen (High)",
+                    "claude-opus-5-5-medium" to "Claude Opus 5.5",
+                    "gemini-pro-orchestrator-neon" to "Orchestrator",
+                )
+            }
     }
 
     Column(Modifier.fillMaxSize().background(p.chat)) {
@@ -525,9 +558,37 @@ fun SessionDetailScreen(chat: Chat) {
         HorizontalDivider(thickness = .75.dp, color = p.line)
 
         if (id.isEmpty() && job.isEmpty()) {
-            Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Segments(listOf("Codex", "Antigravity"), providers.indexOf(provider)) {
                     if (!busy) provider = providers[it]
+                }
+                if (provider == "antigravity") {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        agModels.take(8).forEach { (modelId, label) ->
+                            val active = selectedModel == modelId
+                            Surface(
+                                shape = CircleShape,
+                                color = if (active) p.purple.copy(alpha = .16f) else p.raised,
+                                border = BorderStroke(.75.dp, if (active) p.purple.copy(alpha = .5f) else p.line),
+                                modifier = Modifier.clip(CircleShape).clickable { selectedModel = modelId },
+                            ) {
+                                Text(
+                                    label,
+                                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    color = if (active) p.purple else p.sub,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -589,8 +650,22 @@ fun SessionDetailScreen(chat: Chat) {
                     }
                     FilterChip(auto, { auto = !auto }, { Text(if (auto) "全自动托管" else "安全审批") })
                 }
+                if (provider == "antigravity") {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        agModels.take(10).forEach { (modelId, label) ->
+                            FilterChip(
+                                selected = selectedModel == modelId,
+                                onClick = { selectedModel = modelId },
+                                label = { Text(label, maxLines = 1) },
+                            )
+                        }
+                    }
+                }
                 Strip {
-                    listOf("汇报当前进度", "跑测试并总结", "清理并提交变更").forEach { prompt ->
+                    listOf("继续", "汇报当前进度", "跑测试并总结", "清理并提交变更").forEach { prompt ->
                         SuggestionChip({ text = prompt }, { Text(prompt) }, shape = CircleShape)
                     }
                 }
@@ -628,6 +703,32 @@ fun SessionDetailScreen(chat: Chat) {
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
+            }
+        }
+
+        // One-Thumb Quick-Prompt Strip when idle & empty
+        if (!running && !busy && text.isEmpty() && !tools) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("继续", "汇报当前进度", "跑测试并总结", "总结刚才的改动").forEach { quickPrompt ->
+                    Surface(
+                        shape = CircleShape,
+                        color = p.raised,
+                        border = BorderStroke(.75.dp, p.line),
+                        modifier = Modifier.clip(CircleShape).clickable { text = quickPrompt },
+                    ) {
+                        Text(
+                            quickPrompt,
+                            Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            color = p.sub,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
             }
         }
 

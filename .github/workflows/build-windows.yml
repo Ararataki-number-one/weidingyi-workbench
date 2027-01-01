@@ -230,7 +230,7 @@ jobs:
             $source = "integrations/deskbox/weidingyi-$id"
             $target = "desktop/src-tauri/engines/deskbox/weidingyi-$id.dbxwidget"
             $manifest = Get-Content "$source/manifest.json" -Raw | ConvertFrom-Json
-            if ($manifest.id -cne "weidingyi.$id" -or $manifest.version -cne '0.5.2') {
+            if ($manifest.id -cne "weidingyi.$id" -or $manifest.version -cne '0.5.3') {
               throw "Unexpected widget identity for $id"
             }
             Compress-Archive -LiteralPath "$source/manifest.json","$source/logic.js" -DestinationPath widget.zip -Force

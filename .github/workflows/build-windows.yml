@@ -210,16 +210,18 @@ jobs:
 
       # Keep both engine caches native-only. Always bundle the integrations
       # from the same checkout as the Hub, including on release-tag builds.
-      - name: Bundle and verify Island plugin
+      - name: Bundle and verify Island plugins
         run: |
-          $source = 'integrations/nodelane-island/weidingyi_island.lua'
           $dir = 'desktop/src-tauri/engines/island/bundled-plugins'
-          $target = Join-Path $dir 'weidingyi_island.lua'
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
-          Copy-Item -LiteralPath $source -Destination $target -Force
-          if (!(Get-Item -LiteralPath $target).Length -or
-              (Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
-            throw 'Bundled Island plugin is empty or differs from checkout'
+          foreach ($file in 'weidingyi_island.lua','weidingyi_peripherals.lua') {
+            $source = "integrations/nodelane-island/$file"
+            $target = Join-Path $dir $file
+            Copy-Item -LiteralPath $source -Destination $target -Force
+            if (!(Get-Item -LiteralPath $target).Length -or
+                (Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
+              throw "Bundled Island plugin $file is empty or differs from checkout"
+            }
           }
 
       - name: Package and verify both DeskBox QuickJS widgets
@@ -228,7 +230,7 @@ jobs:
             $source = "integrations/deskbox/weidingyi-$id"
             $target = "desktop/src-tauri/engines/deskbox/weidingyi-$id.dbxwidget"
             $manifest = Get-Content "$source/manifest.json" -Raw | ConvertFrom-Json
-            if ($manifest.id -cne "weidingyi.$id" -or $manifest.version -cne '0.5.0') {
+            if ($manifest.id -cne "weidingyi.$id" -or $manifest.version -cne '0.5.1') {
               throw "Unexpected widget identity for $id"
             }
             Compress-Archive -LiteralPath "$source/manifest.json","$source/logic.js" -DestinationPath widget.zip -Force
@@ -285,7 +287,7 @@ jobs:
             'weidingyi.exe','LICENSE','THIRD_PARTY_NOTICES.md','package.json','upstream-manifest.json',
             'server/index.mjs','web/index.html','web/js/native-bridge.js',
             'engines/island/island.exe','engines/island/island-preferences.exe','engines/island/lua51.dll',
-            'engines/island/bundled-plugins/weidingyi_island.lua','engines/island/LICENSE','engines/island/THIRD-PARTY-NOTICES.txt',
+            'engines/island/bundled-plugins/weidingyi_island.lua','engines/island/bundled-plugins/weidingyi_peripherals.lua','engines/island/LICENSE','engines/island/THIRD-PARTY-NOTICES.txt',
             'engines/deskbox/DeskBox.exe','engines/deskbox/deskbox_native.dll','engines/deskbox/deskbox_qjs.dll',
             'engines/deskbox/weidingyi-workbench.dbxwidget','engines/deskbox/weidingyi-telemetry.dbxwidget',
             'engines/deskbox/LICENSE','engines/deskbox/LICENSING.md'

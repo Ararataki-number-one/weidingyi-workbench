@@ -27,3 +27,51 @@ index 165663d..cfd83a1 100644
          // SAFETY: All handles and the initialized inline tooltip remain live.
          // A duplicate TaskbarCreated (e.g. a DPI change) may find the old entry.
          unsafe {
+diff --git a/crates/island-win/src/taskbar.rs b/crates/island-win/src/taskbar.rs
+index 72b1c21..5c4c18f 100644
+--- a/crates/island-win/src/taskbar.rs
++++ b/crates/island-win/src/taskbar.rs
+@@ -91,6 +91,7 @@ fn measure(
+     let mut start = None;
+     let mut tray = bounds.right;
+     let mut controls = Vec::new();
++    let mut widgets = Vec::new();
+     // SAFETY: 缓存和元素都在当前 MTA 内使用；一次读取子树，只取布局属性，不读取窗口标题。
+     unsafe {
+         let cache = uia.CreateCacheRequest()?;
+@@ -123,6 +124,8 @@ fn measure(
+                 tray = tray.min(r.left);
+             } else if id == "StartButton" || class == "Start" {
+                 start = Some(r);
++            } else if id == "WidgetsButton" || class.to_string().contains("AugmentedEntryPoint") {
++                widgets.push(r);
+             } else {
+                 let task =
+                     class == "Taskbar.TaskListButtonAutomationPeer" || class == "MSTaskListWClass";
+@@ -134,14 +137,24 @@ fn measure(
+                         UIA_SplitButtonControlTypeId,
+                     ]
+                     .contains(&e.CachedControlType()?)
+-                    || class.to_string().contains("AugmentedEntryPoint")
+                 {
+                     controls.push((r, task));
+                 }
+             }
+         }
+     }
+-    Ok(start.map(|s| gaps(hwnd, bounds, s, tray, &controls)))
++    Ok(start.map(|s| {
++        for r in widgets {
++            // Left-aligned Windows 11 taskbars place WidgetsButton beside TrayNotifyWnd on the right;
++            // treat right-side widgets as part of the tray boundary so the empty middle gap stays usable.
++            if r.left >= s.right {
++                tray = tray.min(r.left);
++            } else {
++                controls.push((r, false));
++            }
++        }
++        gaps(hwnd, bounds, s, tray, &controls)
++    }))
+ }
+ 
+ fn gaps(hwnd: HWND, bounds: RECT, start: RECT, tray: i32, controls: &[(RECT, bool)]) -> Gaps {

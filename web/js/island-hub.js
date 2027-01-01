@@ -13,7 +13,7 @@ const behaviors = {
   maximized_hide: '窗口最大化时隐藏', screenshot_hide: '截图时隐藏',
 };
 const preferences = text => `<button class="action" data-native="preferences">${icon('open', 15)}${text}</button>`;
-const isOfficial = p => ['weidingyi-island', 'undef-island'].includes(p.id) || (p.bundled && /^Undef/i.test(p.name));
+const isOfficial = p => ['weidingyi-island', 'undef-island', 'undef-peripherals'].includes(p.id) || (p.bundled && /^Undef/i.test(p.name));
 const tagList = p => Array.isArray(p.tags) ? p.tags : String(p.tags || '').split(/[, ]+/).filter(Boolean);
 const tags = values => values.map(tag => `<span class="hub-chip">${esc(tag)}</span>`).join('');
 const toggle = (key, checked, label, plugin = '') =>
@@ -33,15 +33,18 @@ export function paintIsland() {
 
 function pluginCard(p, config) {
   const official = isOfficial(p);
-  const name = official ? 'Undef · AI 指挥岛' : p.name || p.id;
+  const peripherals = p.id === 'undef-peripherals';
+  const name = peripherals ? 'Undef · 外设电量增强' : official ? 'Undef · AI 指挥岛' : p.name || p.id;
   const enabled = config ? config.plugins?.[p.id]?.enabled ?? p.enabled ?? true : null;
-  const version = p.version || (official ? '0.5.0' : '');
+  const version = p.version || (official ? '0.5.1' : '');
+  const chipList = peripherals ? ['漫步者 HECATE', '迈从 MCHOSE', '2.4G HID', '蓝牙 5.0']
+    : official ? ['双页卡片', '一键停任务', '剪贴板发 AI', '任务完成液态弹窗'] : tagList(p);
   return `<article class="hub-tile ${official ? 'official-tile' : ''}">
-    <div class="hub-line"><span class="hub-glyph">${icon(official ? 'spark' : 'overview', 21)}</span>
+    <div class="hub-line"><span class="hub-glyph">${icon(peripherals ? 'pulse' : official ? 'spark' : 'overview', 21)}</span>
       <div class="grow"><h3>${esc(name)}</h3><small>${[version && 'v' + version, p.author, p.bundled && '内置'].filter(Boolean).map(esc).join(' · ')}</small></div>
       ${config ? toggle('plugins', enabled, name, p.id) : ''}</div>
     ${p.description ? `<p>${esc(p.description)}</p>` : ''}
-    <div class="tools wrap">${tags(official ? ['双页卡片', '一键停任务', '剪贴板发 AI', '任务完成液态弹窗'] : tagList(p))}</div>
+    <div class="tools wrap">${tags(chipList)}</div>
     ${config ? '' : p.installed ? '<span class="is-live hub-chip">已安装</span>' : preferences('在原生商店安装')}</article>`;
 }
 
@@ -71,6 +74,7 @@ function controls(config, plugins) {
         ${Object.entries(positions).map(([key, name]) => `<button data-dock="${key}" aria-pressed="${key === c.dock_position}">${name}</button>`).join('')}
         <span>${icon('island', 34)}</span>
       </div>
+      <p id="taskbar-hint" class="hub-note" ${/^taskbar_/.test(c.dock_position) && c.scale_percent > 125 ? '' : 'hidden'}>提示：Windows 11 任务栏高 48 DIP，嵌入任务栏内部请将胶囊缩放设为 100% 或 125%。</p>
       <div class="hub-fields">
         ${select('monitor_policy', '多屏策略', monitors, c.monitor_policy)}
         ${range('scale_percent', '胶囊缩放', c.scale_percent, 75, 150, 25)}
@@ -101,6 +105,12 @@ function reflect(root, key, value) {
   if (key === 'scale_percent') {
     $('#scale-label', root).textContent = value + '%';
     $('#hub-capsule', root).style.setProperty('--scale', Math.min(150, Math.max(75, value)) / 100);
+  }
+  if (key === 'dock_position' || key === 'scale_percent') {
+    const dock = $('[data-dock][aria-pressed="true"]', root)?.dataset.dock || '';
+    const scale = Number($('[data-key="scale_percent"]', root)?.value || 100);
+    const hint = $('#taskbar-hint', root);
+    if (hint) hint.hidden = !(/^taskbar_/.test(dock) && scale > 125);
   }
   if (key === 'reduced_motion') root.dataset.motion = value;
   if (key === 'auto_hide_dock' || key === 'enabled') {

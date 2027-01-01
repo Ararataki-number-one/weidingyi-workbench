@@ -25,10 +25,10 @@ export const bus = new EventTarget(),
   emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail })),
   on = (name, fn) => bus.addEventListener(name, (e) => fn(e.detail));
 export const themes = {
+  obsidianDark: '碳黑工作台',
+  defaultLight: '陶瓷浅色',
+  warmStudio: '暖砂纸感',
   system: '跟随系统',
-  defaultLight: '原装极简浅色',
-  obsidianDark: '曜石深色',
-  warmStudio: '暖砂创作者',
 };
 export const usage7d = () => api('ai/usage/7d');
 export async function checkAppUpdate(force = false) {
@@ -63,7 +63,10 @@ const paths = {
   next: 'm9 6 6 6-6 6',
   back: 'm15 6-6 6 6 6',
   open: 'M14 3h7v7M21 3 10 14M10 4H5a2 2 0 00-2 2v13q0 2 2 2h12q2 0 2-2v-5',
-  send: 'M3 3l19 9-19 9 4-9zM7 12h14',
+  send: 'M12 19V5m0 0-6 6m6-6 6 6',
+  stop: 'M6 6h12v12H6z',
+  sidebar: 'M3 4h18v16H3zM9 4v16',
+  slash: 'M16 4 8 20',
   cpu: 'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
   ram: 'M2 6h20v11H2zM6 10v3m4-3v3m4-3v3m4-3v3M5 17v2m5-2v2m4-2v2m5-2v2',
   disk: 'M2 14l3-10h14l3 10v6H2zM2 14h20m-4 3h-1m-3 0h-1',

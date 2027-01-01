@@ -198,9 +198,14 @@ async function hub(t, fetchImpl = async () => Response.json({ items: [{ id: 'sam
   const dir = await mkdtemp(join(tmpdir(), 'undef-http-'));
   const codexHome = join(dir, 'codex'), sessions = join(codexHome, 'sessions');
   await mkdir(sessions, { recursive: true });
+  let iconsVisible = true;
   const server = createServer({ dataDir: dir, codexHome, antigravityHome: join(dir, 'ag'), background: false,
     nativeIsland: { configPath: join(dir, 'config.toml'), packagesIndexPath: join(dir, 'index.toml'), bundledDir: dir },
-    nativeDeskbox: { dataDir: dir, desktopPath: sessions, packagedDir: dir },
+    nativeDeskbox: { dataDir: dir, desktopPath: sessions, packagedDir: dir,
+      desktopIconsController: async desired => {
+        if (typeof desired === 'boolean') iconsVisible = desired;
+        return { supported: true, visible: iconsVisible };
+      } },
     fetchImpl });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
@@ -288,6 +293,37 @@ test('Island can abort an in-flight Antigravity dispatch by the active job id', 
   assert.equal(db.getJob(activeJob.id).status, 'cancelled');
 });
 
+test('DeskBox style presets and desktop-icons toggle validate input and preserve unrelated settings', async t => {
+  const dir = await fixture(t);
+  let visible = true;
+  const adapter = createNativeDeskboxAdapter({
+    dataDir: dir,
+    desktopPath: dir,
+    packagedDir: dir,
+    desktopIconsController: async desired => {
+      if (typeof desired === 'boolean') visible = desired;
+      return { supported: true, visible };
+    },
+  });
+  await save(join(dir, 'settings.json'), { lastRunVersion: '1.6.5', customKeep: 'keep-me', widgetMaterialType: 'Mica' });
+  const glass = await adapter.applyStylePreset({ preset: 'translucent-glass', opacity: 0.25 });
+  assert.equal(glass.preset, 'translucent-glass');
+  assert.equal(glass.settings.material, 'Solid');
+  assert.equal(glass.settings.opacity, 0.25);
+  assert.equal(glass.settings.corner, 'Square');
+  assert.equal(glass.settings.layerMode, 'DesktopPinned');
+  assert.equal(glass.settings.showHoverButtons, false);
+  const raw = JSON.parse(await read(join(dir, 'settings.json')));
+  assert.equal(raw.customKeep, 'keep-me');
+  assert.equal(raw.theme, 'Dark');
+  assert.equal(raw.widgetTitleAlignment, 'Center');
+  await assert.rejects(adapter.applyStylePreset({ preset: 'unknown' }), { statusCode: 400 });
+  await assert.rejects(adapter.applyStylePreset({ preset: 'translucent-glass', opacity: 2 }), { statusCode: 400 });
+  assert.deepEqual(await adapter.getDesktopIconsState(), { supported: true, visible: true });
+  assert.deepEqual(await adapter.setDesktopIconsVisible({ visible: false }), { supported: true, visible: false });
+  await assert.rejects(adapter.setDesktopIconsVisible({ visible: 'no' }), { statusCode: 400 });
+});
+
 test('Native endpoints use isolated directories and dispatch only nonempty Windows clipboard text', async t => {
   const { api, deskbox, codex, antigravity, sessions } = await hub(t);
   assert.equal((await api('native/island/state')).config.theme, 'auto');
@@ -295,6 +331,11 @@ test('Native endpoints use isolated directories and dispatch only nonempty Windo
   await api('native/island/config', { theme: 'bad' }, 400);
   assert.equal((await api('native/island/store?force=1')).items[0].id, 'sample');
   assert.equal((await api('native/deskbox/state')).desktopPath, sessions);
+  assert.deepEqual(await api('native/deskbox/desktop-icons'), { supported: true, visible: true });
+  assert.deepEqual(await api('native/deskbox/desktop-icons', { visible: false }), { supported: true, visible: false });
+  await api('native/deskbox/desktop-icons', { visible: 'nope' }, 400);
+  assert.equal((await api('native/deskbox/preset', { preset: 'translucent-glass' })).settings.material, 'Solid');
+  await api('native/deskbox/preset', { preset: 'nope' }, 400);
   await writeFile(join(sessions, 'hello.txt'), 'hello');
   const path = 'native/deskbox/organize/';
   const plan = await api(path + 'plan', {});

@@ -36,7 +36,7 @@ function pluginCard(p, config) {
   const peripherals = p.id === 'undef-peripherals';
   const name = peripherals ? 'Undef · 外设电量增强' : official ? 'Undef · AI 指挥岛' : p.name || p.id;
   const enabled = config ? config.plugins?.[p.id]?.enabled ?? p.enabled ?? true : null;
-  const version = p.version || (official ? '0.5.1' : '');
+  const version = p.version || (official ? '0.5.2' : '');
   const chipList = peripherals ? ['漫步者 HECATE', '迈从 MCHOSE', '2.4G HID', '蓝牙 5.0']
     : official ? ['双页卡片', '一键停任务', '剪贴板发 AI', '任务完成液态弹窗'] : tagList(p);
   return `<article class="hub-tile ${official ? 'official-tile' : ''}">

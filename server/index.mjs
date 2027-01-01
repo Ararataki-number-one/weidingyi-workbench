@@ -491,6 +491,7 @@ export function createServer(options = {}) {
         case '/api/native/island/state': return reply(await nativeIsland.getState());
         case '/api/native/island/store': return reply(await nativeIsland.getStoreCatalog({ force: query.get('force') === '1' }));
         case '/api/native/deskbox/state': return reply(await nativeDeskbox.getState());
+        case '/api/native/deskbox/desktop-icons': return reply(await nativeDeskbox.getDesktopIconsState());
         case '/api/widgets/island-feed':
           await refreshSessions(10000);
           return reply(islandFeed());
@@ -579,7 +580,8 @@ export function createServer(options = {}) {
     const body = ['PUT', 'PATCH', 'POST'].includes(method) ? await readBody(req) : {};
     if (method === 'PATCH' && path === '/api/native/island/config') return reply(await nativeIsland.updateConfig(body));
     if (!access.local && !access.explicit && ['/api/native/deskbox/organize/apply',
-      '/api/native/deskbox/organize/undo', '/api/ai/send-clipboard'].includes(path)) {
+      '/api/native/deskbox/organize/undo', '/api/native/deskbox/preset',
+      '/api/native/deskbox/desktop-icons', '/api/ai/send-clipboard'].includes(path)) {
       fail(403, '远程操作文件或发送剪贴板需要显式配对令牌');
     }
     if (!access.local && (path === '/api/remote/exec' || (path === '/api/remote/action' && body.action === 'lock'))) {
@@ -595,6 +597,8 @@ export function createServer(options = {}) {
         case '/api/native/deskbox/organize/plan': return reply(await nativeDeskbox.planOrganize(body));
         case '/api/native/deskbox/organize/apply': return reply(await nativeDeskbox.applyOrganize(body));
         case '/api/native/deskbox/organize/undo': return reply(await nativeDeskbox.undoOrganize(body));
+        case '/api/native/deskbox/preset': return reply(await nativeDeskbox.applyStylePreset(body));
+        case '/api/native/deskbox/desktop-icons': return reply(await nativeDeskbox.setDesktopIconsVisible(body));
         case '/api/ai/send-clipboard': {
           const { provider = 'codex', cwd } = body;
           const adapter = providers.get(provider);

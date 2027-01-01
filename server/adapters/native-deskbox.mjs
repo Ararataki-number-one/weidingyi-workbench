@@ -40,9 +40,74 @@ async function jsonFile(file) {
   return parseJson(await readFile(file, 'utf8'));
 }
 
+const STYLE_PRESETS = Object.freeze({
+  'translucent-glass': Object.freeze({
+    theme: 'Dark',
+    widgetMaterialType: 'Solid',
+    widgetOpacity: 0.22,
+    widgetMaterialIntensity: 0.28,
+    widgetCornerPreference: 'Square',
+    widgetBorderColorMode: 'Neutral',
+    widgetBorderStyle: 'Thin',
+    widgetForegroundMode: 'Light',
+    widgetForegroundColor: '#F5F5F5',
+    widgetTextShadowEnabled: true,
+    widgetTitleIconMode: 'Hidden',
+    widgetTitleAlignment: 'Center',
+    widgetLayerMode: 'DesktopPinned',
+    keepWidgetsVisibleOnShowDesktop: true,
+    widgetCollapseBehavior: 'Expanded',
+    interactiveWidgetChromeMode: 'Standard',
+    showHoverButtons: false,
+    hideShortcutArrowOverlay: false,
+  }),
+  'frosted-acrylic': Object.freeze({
+    theme: 'Dark',
+    widgetMaterialType: 'Acrylic',
+    widgetOpacity: 0.32,
+    widgetMaterialIntensity: 0.32,
+    widgetCornerPreference: 'Square',
+    widgetBorderColorMode: 'Neutral',
+    widgetBorderStyle: 'Thin',
+    widgetForegroundMode: 'Light',
+    widgetForegroundColor: '#F5F5F5',
+    widgetTextShadowEnabled: true,
+    widgetTitleIconMode: 'Hidden',
+    widgetTitleAlignment: 'Center',
+    widgetLayerMode: 'DesktopPinned',
+    keepWidgetsVisibleOnShowDesktop: true,
+    widgetCollapseBehavior: 'Expanded',
+    interactiveWidgetChromeMode: 'Standard',
+    showHoverButtons: false,
+    hideShortcutArrowOverlay: false,
+  }),
+  'default-mica': Object.freeze({
+    theme: 'System',
+    widgetMaterialType: 'Mica',
+    widgetOpacity: 0.8,
+    widgetMaterialIntensity: 0.65,
+    widgetCornerPreference: 'Round',
+    widgetBorderColorMode: 'Neutral',
+    widgetBorderStyle: 'Thin',
+    widgetForegroundMode: 'FollowTheme',
+    widgetTextShadowEnabled: false,
+    widgetTitleIconMode: 'Color',
+    widgetTitleAlignment: 'Left',
+    widgetLayerMode: 'Dynamic',
+    keepWidgetsVisibleOnShowDesktop: true,
+    widgetCollapseBehavior: 'Expanded',
+    interactiveWidgetChromeMode: 'Standard',
+    showHoverButtons: true,
+    hideShortcutArrowOverlay: true,
+  }),
+});
+
 function displaySettings(s) {
   const names = {
     material: 'widgetMaterialType', opacity: 'widgetOpacity', corner: 'widgetCornerPreference',
+    layerMode: 'widgetLayerMode', titleAlignment: 'widgetTitleAlignment',
+    titleIconMode: 'widgetTitleIconMode', textShadow: 'widgetTextShadowEnabled',
+    showHoverButtons: 'showHoverButtons',
     collapseBehavior: 'widgetCollapseBehavior', collapsedStyle: 'widgetCollapsedStyle',
     capsuleArrangement: 'widgetCapsuleArrangementMode', keepVisibleOnShowDesktop: 'keepWidgetsVisibleOnShowDesktop',
     managedStorageRoot: 'defaultManagedStorageRootPath', autoOrganizeEnabled: 'desktopAutoOrganizationEnabled',
@@ -232,13 +297,59 @@ async function uniquePath(path, reserved) {
   return candidate;
 }
 
+async function windowsDesktopIcons(desired) {
+  if (!windows) return { supported: false, visible: null };
+  const mode = desired === undefined ? 'get' : desired ? 'show' : 'hide';
+  const text = await shellText(`
+    $mode = [Console]::In.ReadToEnd().Trim()
+    $cs = @"
+using System;
+using System.Runtime.InteropServices;
+public static class UndefDesktopIcons {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr childAfter, string cls, string win);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+  public static string Run(string op) {
+    IntPtr defView = IntPtr.Zero;
+    IntPtr progman = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Progman", null);
+    if (progman != IntPtr.Zero) defView = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
+    if (defView == IntPtr.Zero) {
+      EnumWindows((h, lp) => {
+        IntPtr dv = FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null);
+        if (dv != IntPtr.Zero) { defView = dv; return false; }
+        return true;
+      }, IntPtr.Zero);
+    }
+    if (defView == IntPtr.Zero) return "unavailable";
+    IntPtr listView = FindWindowEx(defView, IntPtr.Zero, "SysListView32", "FolderView");
+    if (listView == IntPtr.Zero) listView = FindWindowEx(defView, IntPtr.Zero, "SysListView32", null);
+    if (listView == IntPtr.Zero) return "unavailable";
+    bool cur = IsWindowVisible(listView);
+    if ((op == "show" && !cur) || (op == "hide" && cur)) {
+      SendMessage(defView, 0x0111, (IntPtr)0x7402, IntPtr.Zero);
+      cur = IsWindowVisible(listView);
+    }
+    return cur ? "1" : "0";
+  }
+}
+"@
+    if (-not ('UndefDesktopIcons' -as [type])) { Add-Type -TypeDefinition $cs }
+    [Console]::Write([UndefDesktopIcons]::Run($mode))`, mode);
+  if (text === 'unavailable') return { supported: false, visible: null };
+  return { supported: true, visible: text === '1' };
+}
+
 export function createNativeDeskboxAdapter({
   dataDir = join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'DeskBox', 'data'),
-  historyDir = dataDir, desktopPath,
+  historyDir = dataDir, desktopPath, desktopIconsController,
   packagedDir = [root, dirname(root), dirname(process.execPath)].map(dir => join(dir, 'engines', 'deskbox'))
     .find(existsSync) || join(root, 'integrations', 'deskbox'),
 } = {}) {
   const historyPath = join(historyDir, 'deskbox-organize-history.json');
+  const settingsPath = join(dataDir, 'settings.json');
+  const iconsDriver = desktopIconsController || windowsDesktopIcons;
   async function desktop() {
     if (!desktopPath && windows) desktopPath = await shellText("[Environment]::GetFolderPath('DesktopDirectory')").catch(() => '');
     return desktopPath ||= join(homedir(), 'Desktop');
@@ -377,6 +488,29 @@ export function createNativeDeskboxAdapter({
     return { opId: row.opId, restored, restoredCount: restored.length, conflicts, undone: row.undone };
   }
 
+  async function applyStylePreset({ preset = 'translucent-glass', opacity } = {}) {
+    if (typeof preset !== 'string' || !Object.hasOwn(STYLE_PRESETS, preset)) reject('未知的 DeskBox 风格预设');
+    if (opacity !== undefined && (typeof opacity !== 'number' || !Number.isFinite(opacity) || opacity < 0.05 || opacity > 1)) {
+      reject('透明度必须在 0.05 到 1 之间');
+    }
+    const current = (await jsonFile(settingsPath)) ?? {};
+    if (!object(current)) reject('无法安全读取 DeskBox 设置');
+    const next = { ...current, ...STYLE_PRESETS[preset] };
+    if (opacity !== undefined) next.widgetOpacity = Math.round(opacity * 100) / 100;
+    await mkdir(dataDir, { recursive: true });
+    writeJson(settingsPath, next);
+    return { preset, settings: displaySettings(next), restartRecommended: true };
+  }
+
+  async function getDesktopIconsState() {
+    return iconsDriver(undefined);
+  }
+
+  async function setDesktopIconsVisible({ visible } = {}) {
+    if (typeof visible !== 'boolean') reject('visible 必须是布尔值');
+    return iconsDriver(visible);
+  }
+
   let queue = Promise.resolve();
   function serialize(action) {
     return args => {
@@ -385,5 +519,13 @@ export function createNativeDeskboxAdapter({
       return result;
     };
   }
-  return { getState, planOrganize, applyOrganize: serialize(applyOrganize), undoOrganize: serialize(undoOrganize) };
+  return {
+    getState,
+    planOrganize,
+    applyOrganize: serialize(applyOrganize),
+    undoOrganize: serialize(undoOrganize),
+    applyStylePreset: serialize(applyStylePreset),
+    getDesktopIconsState,
+    setDesktopIconsVisible: serialize(setDesktopIconsVisible),
+  };
 }

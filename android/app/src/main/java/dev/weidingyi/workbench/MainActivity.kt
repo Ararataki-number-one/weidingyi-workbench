@@ -143,7 +143,10 @@ class MainActivity : ComponentActivity() {
         val pref = getSharedPreferences("ui", MODE_PRIVATE)
         setContent {
             var mode by remember {
-                mutableStateOf(ThemeMode.valueOf(pref.getString("theme", "system")!!))
+                mutableStateOf(
+                    runCatching { ThemeMode.valueOf(pref.getString("theme", "obsidianDark")!!) }
+                        .getOrDefault(ThemeMode.obsidianDark)
+                )
             }
             var loaded by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {

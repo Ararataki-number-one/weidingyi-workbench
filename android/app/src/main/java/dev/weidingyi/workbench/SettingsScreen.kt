@@ -97,21 +97,21 @@ fun SettingsScreen(mode: ThemeMode, setMode: (ThemeMode) -> Unit) {
             Surface(
                 Modifier.fillMaxWidth().clickable { setMode(item) },
                 color = swatch.card,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(14.dp),
                 border =
                     BorderStroke(
-                        if (item == mode) 2.dp else .75.dp,
+                        if (item == mode) 1.75.dp else .75.dp,
                         if (item == mode) swatch.accent else swatch.line,
                     ),
             ) {
                 Row(
-                    Modifier.padding(18.dp),
+                    Modifier.padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(item.title, Modifier.weight(1f), color = swatch.ink)
-                    listOf(swatch.raised, swatch.accent, swatch.good, swatch.warn).forEach {
-                        Box(Modifier.size(18.dp).background(it, CircleShape))
+                    Text(item.title, Modifier.weight(1f), color = swatch.ink, fontWeight = FontWeight.Medium)
+                    listOf(swatch.canvas, swatch.brandSolid, swatch.good, swatch.warn).forEach {
+                        Box(Modifier.size(16.dp).background(it, CircleShape).border(.5.dp, swatch.lineStrong, CircleShape))
                     }
                 }
             }

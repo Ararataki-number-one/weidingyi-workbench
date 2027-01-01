@@ -62,6 +62,19 @@ const rows = (items) =>
     .join('');
 const tokenCount = (t) =>
   t == null ? '—' : number(typeof t === 'object' ? (t.total ?? (t.input || 0) + (t.output || 0)) : t);
+const shortAgo = (value) => {
+  if (!value) return '';
+  const diff = Math.max(0, Math.round((Date.now() - Date.parse(value)) / 1000));
+  if (!Number.isFinite(diff)) return '';
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return Math.floor(diff / 60) + 'm';
+  if (diff < 86400) return Math.floor(diff / 3600) + 'h';
+  return Math.floor(diff / 86400) + 'd';
+};
+const folderNameOf = (cwd) =>
+  typeof cwd === 'string' && cwd.trim()
+    ? cwd.trim().replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).at(-1) || ''
+    : '';
 const sessionState = (item) =>
   status(
     {
@@ -81,6 +94,53 @@ const sessionState = (item) =>
       '空闲',
     item.status === 'running' ? 'good' : ['failed', 'error'].includes(item.status) ? 'bad' : 'sub',
   );
+export function fleetList(list) {
+  if (!list.length) return empty('暂无匹配会话');
+  const running = [];
+  const byProject = new Map();
+  const general = [];
+  for (const item of list) {
+    if (item.status === 'running') {
+      running.push(item);
+      continue;
+    }
+    const dir = folderNameOf(item.cwd);
+    if (dir) {
+      if (!byProject.has(dir)) byProject.set(dir, []);
+      byProject.get(dir).push(item);
+    } else {
+      general.push(item);
+    }
+  }
+  const rowHtml = (item, inProjectGroup = false) => {
+    const active = s.selected?.id === item.id && s.selected?.provider === item.provider;
+    const isRun = item.status === 'running';
+    const subText = inProjectGroup
+      ? [item.model || provider(item.provider), item.messageCount ? `${number(item.messageCount)} 条` : ''].filter(Boolean).join(' · ')
+      : folderNameOf(item.cwd) || item.model || provider(item.provider);
+    return `<button class="fleet-item ${isRun ? 'is-running' : ''}" data-session="${esc(item.id)}" data-provider="${esc(item.provider)}" aria-current="${active}">
+      <span class="fleet-ico ${item.provider === 'antigravity' ? 'purple' : 'blue'}">${icon(item.provider, 15)}</span>
+      <span class="fleet-copy">
+        <b class="ellipsis">${item.pinned ? '置顶 · ' : ''}${item.starred ? '★ ' : ''}${esc(item.title || item.preview || '未命名会话')}</b>
+        <small class="ellipsis">${esc(subText)}</small>
+      </span>
+      <span class="fleet-right">${isRun ? '<span class="fleet-spin" aria-label="运行中"></span>' : `<span class="fleet-age">${esc(shortAgo(item.updatedAt))}</span>`}</span>
+    </button>`;
+  };
+  let html = '';
+  if (running.length) {
+    html += `<div class="fleet-group"><div class="fleet-ghead"><span>运行中</span><em>${running.length}</em></div>${running.map((item) => rowHtml(item, false)).join('')}</div>`;
+  }
+  if (byProject.size) {
+    for (const [dir, items] of [...byProject.entries()].slice(0, 6)) {
+      html += `<div class="fleet-group"><div class="fleet-ghead"><span class="ellipsis">${icon('folder', 12)} ${esc(dir)}</span><em>${items.length}</em></div>${items.slice(0, 8).map((item) => rowHtml(item, true)).join('')}</div>`;
+    }
+  }
+  if (general.length) {
+    html += `<div class="fleet-group"><div class="fleet-ghead"><span>最近会话</span><em>${general.length}</em></div>${general.slice(0, 30).map((item) => rowHtml(item, false)).join('')}</div>`;
+  }
+  return html;
+}
 export function sessions(list, compact = false, full = false) {
   return (
     list
@@ -89,8 +149,8 @@ export function sessions(list, compact = false, full = false) {
           item,
         ) => `<button class="session ${compact ? 'compact' : ''}" data-session="${esc(item.id)}" data-provider="${esc(item.provider)}" aria-current="${s.selected?.id === item.id && s.selected?.provider === item.provider}">
 ${badge(item.provider)}<span class="grow"><b class="ellipsis">${item.pinned ? '置顶 · ' : ''}${item.starred ? '★ ' : ''}${esc(item.title || item.preview || '未命名会话')}</b>
-${compact ? '' : `<small class="ellipsis">${provider(item.provider)}　${esc(item.model || '—')} · ${number(item.messageCount)} 条消息${full ? ' · ' + tokenCount(item.tokens) + ' Tokens' : ''}</small>`}</span>
-${compact ? (item.status === 'running' ? '<i class="beacon live"></i>' : '') : `${sessionState(item)}<small class="time">${ago(item.updatedAt)}</small>`}</button>`,
+${compact ? '' : `<small class="ellipsis">${provider(item.provider)} · ${esc(item.model || '—')} · ${number(item.messageCount)} 条消息${full ? ' · ' + tokenCount(item.tokens) + ' Tokens' : ''}</small>`}</span>
+${compact ? (item.status === 'running' ? '<i class="beacon live"></i>' : '') : `${item.status === 'running' || ['failed', 'error'].includes(item.status) ? sessionState(item) : ''}<small class="time">${ago(item.updatedAt)}</small>`}</button>`,
       )
       .join('') || empty('暂无会话')
   );
@@ -147,25 +207,64 @@ function serviceStatus(item, off) {
 export function inspector() {
   const el = $('#inspection');
   if (!el) return;
+  const tab = s.inspectorTab || 'session';
+  $$('[data-insp]').forEach((t) =>
+    t.setAttribute('aria-selected', String(t.dataset.insp === tab)),
+  );
   const a = s.selected;
+  if (tab === 'files') {
+    const boxes = s.boxes.filter((b) => b.path && !b.virtual && b.type !== 'file');
+    el.innerHTML = `<section class="stack"><h3>${icon('folder', 15)} 映射工作目录</h3>
+      ${
+        boxes.length
+          ? `<div class="insp-list">${boxes
+              .map(
+                (b) => `<div class="insp-row"><div class="grow"><b class="ellipsis">${esc(b.name || b.path)}</b><small class="ellipsis">${esc(b.path)}</small></div>
+              <div class="tools">${btn('insp-codex', 'codex', '用 Codex 在此目录新建任务', `data-cwd="${esc(b.path)}"`)}${btn('insp-open', 'open', '在资源管理器打开', `data-cwd="${esc(b.path)}"`)}</div></div>`,
+              )
+              .join('')}</div>`
+          : empty('暂无映射目录')
+      }
+      ${go('desktop', '管理全部桌面盒子')}</section>`;
+    return;
+  }
+  if (tab === 'host') {
+    el.innerHTML = `<section class="stack computer"><h3>${icon('screen', 15)} 当前电脑</h3><div class="insp-host"><b data-host></b><small data-platform></small></div><div id="hardware"></div>${go('remote', '进入远程控屏')}</section>
+<section class="stack"><h3>${icon('pulse', 15)} 服务连接</h3>
+<div class="row meta"><span>Undef Hub</span><b>${s.connected ? '在线' : '连接中'}</b></div>
+<div class="row meta"><span>外网 HTTPS 隧道</span>${serviceStatus(s.health.tunnel, '未开启')}</div>
+<div class="row meta"><span>MeshCentral</span>${serviceStatus(s.health.meshcentral, '未运行')}</div>
+<div class="row meta"><span>Antigravity</span>${status(s.ag?.connected ? '已连接' : s.ag?.configured ? '离线' : '未配置', s.ag?.connected ? 'good' : 'sub')}</div></section>
+<section class="stack"><h3>${icon('phone', 15)} 手机配对</h3>${pairing()}</section>`;
+    paintHardware();
+    return;
+  }
+  const recentJobs = s.jobs.slice(0, 6);
   el.innerHTML = `${
     a
-      ? `<section class="stack"><h3>当前会话</h3><strong class="break">${esc(a.title)}</strong>${rows([
+      ? `<section class="stack"><h3>${icon('ai', 15)} 当前会话</h3><strong class="break">${esc(a.title)}</strong>${rows([
           ['提供方', provider(a.provider)],
           ['模型', a.model],
+          ['状态', a.status === 'running' ? '运行中' : '空闲'],
+          ['消息数', number(a.messageCount)],
           ['Tokens', tokenCount(a.tokens)],
           ['输入 / 输出', number(a.tokens?.input) + ' / ' + number(a.tokens?.output)],
           ['缓存读取', number(a.tokens?.cacheRead)],
-          ['CWD', a.cwd],
-        ])}</section>`
-      : ''
+          ['工作目录', a.cwd || '—'],
+        ])}
+        ${a.cwd ? `<div class="tools wrap"><button type="button" class="action" data-act="insp-codex" data-cwd="${esc(a.cwd)}">${icon('plus', 14)} 同目录新任务</button><button type="button" class="action" data-act="insp-open" data-cwd="${esc(a.cwd)}">${icon('open', 14)} 打开目录</button></div>` : ''}</section>`
+      : `<section class="stack"><h3>${icon('ai', 15)} 工作区提示</h3><small>选择左侧任意会话查看完整对话与 Token 明细，或在底部输入框直接发派新任务。</small></section>`
   }
-<section class="stack computer"><h3>${icon('screen', 17)} 当前电脑</h3>${machineArt()}<div class="center"><b data-host></b><small data-platform></small></div><div id="hardware"></div>${go('remote', '查看电脑详情')}</section>
-<section class="stack"><h3>${icon('phone', 17)} 手机配对</h3>${pairing()}</section>
-<section class="stack"><h3>${icon('pulse', 17)} 服务连接</h3><div class="row">Undef Hub ${status(s.connected ? '在线' : '连接中', s.connected ? 'good' : 'sub')}</div>
-<div class="row">外网 HTTPS 隧道 ${serviceStatus(s.health.tunnel, '未开启')}</div><div class="row">MeshCentral ${serviceStatus(s.health.meshcentral, '未运行')}</div>
-<div class="row">Antigravity ${status(s.ag?.connected ? '已连接' : s.ag?.configured ? '离线' : '未配置', s.ag?.connected ? 'good' : 'sub')}</div></section>`;
-  paintHardware();
+  <section class="stack"><h3>${icon('terminal', 15)} 近期任务队列</h3>
+    ${
+      recentJobs.length
+        ? `<div class="insp-list">${recentJobs
+            .map(
+              (j) => `<div class="insp-row"><div class="grow"><b class="ellipsis">${esc(j.prompt || j.id)}</b><small>${provider(j.provider)} · ${shortAgo(j.updatedAt || j.createdAt)}</small></div>${sessionState(j)}</div>`,
+            )
+            .join('')}</div>`
+        : '<small>暂无后台任务记录</small>'
+    }</section>`;
 }
 const memCaption = (m) => bytes(m.usedBytes ?? m.used) + ' / ' + bytes(m.totalBytes ?? m.total);
 function diskList(disks = []) {
@@ -199,18 +298,21 @@ function panelHead(title, sub, view, link) {
 }
 function overview(main) {
   main.innerHTML = `<section class="panel">
-    ${panelHead('算力与存储阵列', '点击任意设备进入远程控屏与驻机服务', 'remote', '进入远程控屏')}
-    <div class="fleet-grid" id="fleetGrid"><button class="mach-card" data-view="remote">
-      <span class="mach-stage" aria-hidden="true"></span>
-      <span class="mach-name ellipsis">${esc(host())}</span><span class="mach-role"></span>
-      <span class="mach-metric"><span></span><small>% CPU</small></span>
-      <span class="mach-bar"><i></i></span><span class="mach-foot"></span>
-    </button></div></section>
+    ${panelHead('本机算力与运行态', '点击主机卡进入远程控屏与硬件监视', 'remote', '进入远程控屏')}
+    <div class="ov-hero-band">
+      <div class="fleet-grid" id="fleetGrid"><button class="mach-card" data-view="remote">
+        <span class="mach-stage" aria-hidden="true"></span>
+        <span class="mach-name ellipsis">${esc(host())}</span><span class="mach-role"></span>
+        <span class="mach-metric"><span></span><small>% CPU</small></span>
+        <span class="mach-bar"><i></i></span><span class="mach-foot"></span>
+      </button></div>
+      <div class="kpi-strip ov-kpi-hero" id="ovKpiStrip"></div>
+    </div></section>
     <div class="mid-grid"><section class="panel">
       ${panelHead('实时协同流水', '<span id="ovFeedSub"></span>', 'ai', '全部会话与消息流')}
-      <div class="kpi-strip" id="ovKpiStrip"></div><div class="feed-list" id="ovFeedList"></div>
+      <div class="feed-list" id="ovFeedList"></div>
     </section><div class="right-stack">
-      <section class="panel">${panelHead('本机 7 日 Token 用量')}<div id="ovQuotaCard">正在读取用量…</div></section>
+      <section class="panel">${panelHead('本机 7 日 Token 用量')}<div id="ovQuotaCard"><div class="skeleton-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div></section>
       <section class="panel">${panelHead('守护服务与隧道状态', '', 'settings', '机房与设置')}<div id="ovServices"></div></section>
     </div></div>
     <div class="bot-grid"><section class="panel" id="ovStorageCard"></section>
@@ -257,7 +359,7 @@ function paintFeed() {
     const active = item.status === 'running';
     const project = item.cwd?.split(/[\\/]/).filter(Boolean).at(-1) || item.project || item.model;
     return `<button class="feed-item is-click" data-session="${esc(item.id)}" data-provider="${esc(item.provider)}">
-      <span class="tag ${active ? 'is-run' : ''}">${active ? '运行中' : '近期会话'}</span>
+      <span class="tag ${active ? 'is-run' : ''}">${active ? '运行中' : '近期'}</span>
       <span><span class="feed-title">${esc(item.title || item.preview || '未命名会话')}</span>
       <span class="feed-meta">${esc([provider(item.provider), host(), project].filter(Boolean).join(' · '))}</span></span>
       <span class="feed-time">${ago(item.updatedAt)}</span></button>`;
@@ -301,23 +403,31 @@ function paintCockpit() {
   const active = ai.active ?? s.sessions.filter(item => item.status === 'running').length;
   const pulse = $('#topPulse');
   if (pulse) pulse.textContent = s.connected === false ? '重新连接中…'
-    : `1 台在线 · ${on} 项服务在岗 · ${active} 个活跃会话`;
+    : `1 台在线 · ${on} 项服务 · ${active} 活跃`;
+  const fleetStat = $('#fleet-stat');
+  if (fleetStat) {
+    const cpuP = s.metrics?.cpu?.percent;
+    fleetStat.textContent = cpuP != null ? `CPU ${Math.round(cpuP)}%` : '';
+  }
   if (!$('#fleetGrid')) return;
   const { cpu, memory, network } = s.metrics;
   $('.mach-name').textContent = host();
   $('.mach-role').textContent = `↓ ${speed(network?.rxBps)} · ↑ ${speed(network?.txBps)}`;
   $('.mach-metric span').textContent = number(cpu?.percent);
   $('.mach-bar i').style.width = Math.min(100, Math.max(0, cpu?.percent || 0)) + '%';
-  $('.mach-foot').textContent = `内存 ${bytes(memory?.used)} · ${on} 在岗`;
+  const memUsed = bytes(memory?.used ?? memory?.usedBytes);
+  const memTotal = bytes(memory?.total ?? memory?.totalBytes);
+  const memPct = memory?.percent != null ? ` (${Math.round(memory.percent)}%)` : '';
+  $('.mach-foot').textContent = `内存 ${memUsed} / ${memTotal}${memPct} · ${on}/4 服务在岗`;
   const recent = s.sessions.filter(item => Date.now() - Date.parse(item.updatedAt) < 86400000).length;
   $('#ovFeedSub').textContent = `${active} 个会话正在执行 · 24h 流转 ${recent} 个`;
   const jobs = s.jobs.filter(job => job.status === 'running').length;
-  $('#ovKpiStrip').innerHTML = [['活跃会话', active, '/ ' + recent], ['在岗服务', on, '项'],
+  $('#ovKpiStrip').innerHTML = [['活跃会话', active, '/ ' + recent], ['在岗服务', on, '/ 4 项'],
     ['桌面盒子', s.boxes.length, '个'], ['运行中任务', Math.max(jobs, ai.runningJobs || 0), '项']]
     .map(([title, value, unit]) => `<div class="kpi-cell"><span>${title}</span><b>${value}<small>${unit}</small></b></div>`).join('');
   $('#ovServices').innerHTML = `<div class="big-stat">${on}<small> / 4 在岗</small></div>
     <div class="sub-kv service-list">${services.map(([name, ready]) =>
-      `<span>${name} <b>${ready ? '在岗' : '离线'}</b></span>`).join('')}</div>`;
+      `<span class="svc-row ${ready ? 'is-ok' : 'is-off'}"><span>${name}</span><b>${ready ? '在岗' : '离线'}</b></span>`).join('')}</div>`;
   paintStorage(s.metrics.disks);
   paintProjects();
 }
@@ -353,10 +463,10 @@ function connectionBadge() {
   const online = !!s.ag?.connected;
   if (!el || el.dataset.online === String(online)) return;
   el.dataset.online = online;
+  el.hidden = online;
   el.innerHTML = online
-    ? '<i class="beacon live"></i> Antigravity 在线'
-    : `${icon('antigravity', 16)}<span>Antigravity 实时发送未连接<span class="ag-detail"> · 仍可完整浏览本地会话记录</span></span>
-       <button class="link" data-view="settings" data-target="config">前往配置 ${icon('next', 14)}</button>`;
+    ? ''
+    : `<span>Antigravity 只读模式（未连接实时发送）</span><button type="button" class="link" data-view="settings" data-target="config">配置</button>`;
 }
 
 function node(tag, text) {
@@ -470,8 +580,40 @@ function conversation(a) {
   const container = $('#conversation'),
     timeline = node('div');
   timeline.className = 'timeline';
-  container.innerHTML = `<div class="row wrap"><h2 class="break">${esc(a.title)}</h2><div class="tools">${sessionState(a)}${a.provider === 'antigravity' ? ['pinned', 'starred'].map((prop, i) => btn('annotate', i ? 'star' : 'pin', (a[prop] ? '取消' : '') + (i ? '星标' : '置顶'), `data-prop="${prop}" aria-pressed="${!!a[prop]}"`)).join('') : ''}</div></div>
-<small>${provider(a.provider)} · ${esc(a.model)} · ${number(a.messageCount)} 条消息 · ${tokenCount(a.tokens)} Tokens · ${ago(a.updatedAt)}</small>`;
+  const dir = folderNameOf(a.cwd);
+  container.innerHTML = `<div class="thread-head">
+    <div class="thread-title-wrap">
+      <span class="thread-badge ${a.provider === 'antigravity' ? 'purple' : 'blue'}">${icon(a.provider, 16)}</span>
+      <div class="grow">
+        <h2 class="ellipsis">${esc(a.title)}</h2>
+        <div class="thread-meta">
+          <span>${provider(a.provider)}</span>
+          <span>${esc(a.model || '—')}</span>
+          ${dir ? `<span>${esc(dir)}</span>` : ''}
+          <span class="meta-desktop-only">${number(a.messageCount)} 条消息</span>
+          <span class="meta-desktop-only">${tokenCount(a.tokens)} Tokens</span>
+          <span class="meta-desktop-only">${ago(a.updatedAt)}</span>
+        </div>
+      </div>
+    </div>
+    <div class="tools">
+      ${a.status === 'running' ? status('运行中', 'good') : ''}
+      ${
+        a.provider === 'antigravity'
+          ? ['pinned', 'starred']
+              .map((prop, i) =>
+                btn(
+                  'annotate',
+                  i ? 'star' : 'pin',
+                  (a[prop] ? '取消' : '') + (i ? '星标' : '置顶'),
+                  `data-prop="${prop}" aria-pressed="${!!a[prop]}"`,
+                ),
+              )
+              .join('')
+          : ''
+      }
+    </div>
+  </div>`;
   for (const m of a.messages || []) {
     if (['event', 'tool'].includes(m.role)) {
       fold(
@@ -483,22 +625,35 @@ function conversation(a) {
     }
     const article = node('article'),
       body = node('div');
-    article.className = m.role === 'user' ? 'user' : m.role === 'error' ? 'bad' : 'assistant';
-    article.append(
-      node(
-        'small',
-        (m.role === 'user' ? '你' : provider(a.provider)) + ' · ' + ago(m.timestamp || m.createdAt),
-      ),
-    );
+    const hasProse = Boolean(String(m.content ?? m.error ?? '').trim());
+    article.className =
+      (m.role === 'user' ? 'user' : m.role === 'error' ? 'bad' : 'assistant') +
+      (!hasProse && m.role !== 'user' ? ' is-tool-only' : '');
+    if (m.role !== 'user') {
+      const head = node('div');
+      head.className = 'msg-head';
+      head.innerHTML = `<span class="msg-who">${provider(a.provider)}</span><span class="msg-time">${esc(ago(m.timestamp || m.createdAt))}</span>`;
+      article.append(head);
+    }
     fold(article, '思考过程', m.thinking);
     if (m.toolCalls?.length)
       fold(article, '工具调用 · ' + m.toolCalls.map((t) => t.name).join('、'), m.toolCalls);
     body.className = 'message';
     body.append(renderMarkdown(m.content ?? m.error));
     article.append(body);
+    if (m.role !== 'user' && (m.content || m.error)) {
+      const foot = node('div');
+      foot.className = 'msg-foot';
+      const copyBtn = node('button', '复制');
+      copyBtn.type = 'button';
+      copyBtn.className = 'msg-act';
+      copyBtn.onclick = () => copy(String(m.content ?? m.error ?? ''));
+      foot.append(copyBtn);
+      article.append(foot);
+    }
     timeline.append(article);
   }
-  if (!timeline.childElementCount) timeline.innerHTML = empty('暂无消息');
+  if (!timeline.childElementCount) timeline.innerHTML = empty('暂无消息，在下方输入开始对话');
   container.append(timeline);
 }
 export async function refreshConversation() {
@@ -506,8 +661,14 @@ export async function refreshConversation() {
   if (!a || !$('#conversation')) return;
   const detail = await api('ai/sessions/' + enc(a.provider) + '/' + enc(a.id));
   if (s.selected !== a || !$('#conversation')) return;
-  const old = $('.timeline'),
-    bottom = old.scrollHeight - old.scrollTop - old.clientHeight < 30,
+  const old = $('.timeline');
+  if (!old) {
+    s.selected = detail;
+    conversation(detail);
+    inspector();
+    return;
+  }
+  const bottom = old.scrollHeight - old.scrollTop - old.clientHeight < 30,
     scroll = old.scrollTop,
     expanded = $$('details', old).map((d) => d.open);
   s.selected = detail;
@@ -545,27 +706,58 @@ async function stopJob(job) {
 export function jobsUI() {
   const el = $('#jobs');
   if (!el) return;
-  const job = s.jobs.find((j) => String(j.id) === String(s.focusJob)) || s.jobs[0];
-  if (!job) {
+  const currentJob =
+    (s.selected &&
+      s.jobs.find(
+        (j) =>
+          active(j) &&
+          j.provider === s.selected.provider &&
+          (j.sessionId === s.selected.id || j.conversationId === s.selected.id),
+      )) ||
+    s.jobs.find((j) => String(j.id) === String(s.focusJob)) ||
+    s.jobs.find(active);
+  if (!currentJob || (!active(currentJob) && String(currentJob.id) !== String(s.focusJob))) {
     el.replaceChildren();
     return;
   }
-  const busy = cancelling.has(job.id);
-  el.innerHTML = `<div class="row wrap"><h3>${icon('terminal')} 任务输出</h3><div class="tools" aria-live="polite">${sessionState(job)}${active(job) ? `<button class="stop-job" type="button" ${busy ? 'disabled' : ''}>${busy ? '正在中止…' : '中止任务'}</button>` : ''}</div></div>
-<select aria-label="任务记录">${s.jobs.map((j) => `<option value="${esc(j.id)}" ${j === job ? 'selected' : ''}>${provider(j.provider)} · ${esc(j.prompt || j.id)}</option>`).join('')}</select>
-<pre class="console">${esc(job.output)}<span>${esc(job.error)}</span>${job.exitCode != null ? '\nexitCode ' + number(job.exitCode) : ''}</pre>`;
+  const busy = cancelling.has(currentJob.id);
+  const tail = String(currentJob.output || currentJob.error || '')
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .at(-1) || currentJob.prompt || '正在执行…';
+  el.innerHTML = `<details class="job-drawer" ${active(currentJob) ? '' : 'open'}>
+    <summary class="job-bar">
+      <span class="job-bar-left">${active(currentJob) ? '<span class="fleet-spin"></span>' : icon('terminal', 14)}
+      <b>${provider(currentJob.provider)}</b>
+      <span class="ellipsis job-tail">${esc(tail)}</span></span>
+      <span class="tools">
+        ${sessionState(currentJob)}
+        ${active(currentJob) ? `<button class="stop-job" type="button" ${busy ? 'disabled' : ''}>${busy ? '中止中…' : '中止'}</button>` : ''}
+      </span>
+    </summary>
+    <div class="job-body">
+      <select aria-label="任务记录">${s.jobs.map((j) => `<option value="${esc(j.id)}" ${j === currentJob ? 'selected' : ''}>${provider(j.provider)} · ${esc(j.prompt || j.id)}</option>`).join('')}</select>
+      <pre class="console">${esc(currentJob.output)}<span>${esc(currentJob.error)}</span>${currentJob.exitCode != null ? '\nexitCode ' + number(currentJob.exitCode) : ''}</pre>
+    </div>
+  </details>`;
   const stop = $('.stop-job', el);
-  if (stop) stop.onclick = () => stopJob(job);
+  if (stop)
+    stop.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      stopJob(currentJob);
+    };
   $('select', el).onchange = (e) => {
     s.focusJob = e.target.value;
     jobsUI();
   };
   const log = $('pre', el);
-  log.scrollTop = log.scrollHeight;
+  if (log) log.scrollTop = log.scrollHeight;
 }
 function refreshFolders() {
   const folders = $('#folders');
-  if (folders.boxes === s.boxes) return;
+  if (!folders || folders.boxes === s.boxes) return;
   folders.boxes = s.boxes;
   folders.innerHTML = s.boxes
     .filter(
@@ -573,35 +765,100 @@ function refreshFolders() {
     )
     .map(
       (box) =>
-        `<button type="button" title="${esc(box.path)}" data-folder="${esc(box.path)}">${icon('folder', 15)}<span class="ellipsis">${esc(box.name || box.path)}</span></button>`,
+        `<button type="button" title="${esc(box.path)}" data-folder="${esc(box.path)}">${icon('folder', 14)}<span class="ellipsis">${esc(box.name || box.path)}</span></button>`,
     )
     .join('');
-  $('#paths').innerHTML = cwdOptions();
+  if ($('#paths')) $('#paths').innerHTML = cwdOptions();
 }
 function ai(main, { cwd, draft }) {
   const a = s.selected;
-  main.innerHTML = `<div id="connection" class="sub"></div>${a ? '<div class="bento stack" id="conversation"></div>' : ''}
-<form class="bento stack" id="composer"><div class="tools wrap"><select aria-label="发送方式" name="mode">${a?.provider === 'codex' ? '<option value="queue">继续 Codex · queue</option><option value="exec">继续 Codex · exec</option>' : ''}
-<option value="new">新建 Codex 任务</option><option value="ag" ${a?.provider === 'antigravity' ? 'selected' : ''}>${a?.provider === 'antigravity' ? '继续' : '新建'} Antigravity 对话</option></select>
-<input name="cwd" placeholder="工作目录（可选）" list="paths" value="${esc(cwd || a?.cwd)}"><datalist id="paths"></datalist></div>
-<div id="folders" class="chips" aria-label="工作目录"></div>
-<div class="chips" aria-label="常用提示词">${['汇报当前进度', '运行测试并总结', '清理并提交变更'].map((t) => `<button type="button" data-prompt>${t}</button>`).join('')}</div>
-<textarea name="prompt" required rows="3" placeholder="输入消息或分派任务…"></textarea>
-<div class="row"><small>⌘ / Ctrl + Enter 发送</small><button class="primary" type="submit">${icon('send')} 发送</button></div></form>
-<section class="bento stack" id="jobs"></section><section class="bento"><div class="row wrap"><h2>全部会话</h2>${subagentSwitch()}${btn('new', 'plus', '新建会话', '', '新建会话')}</div><input type="search" id="filter-ai" placeholder="搜索标题、模型或提供方…"><div id="all-sessions"></div></section>`;
+  const activeKey = a ? a.provider + ':' + a.id : '';
+  const tabsHtml = (s.openTabs || [])
+    .map(
+      (t) => `<div class="ai-tab ${t.key === activeKey ? 'is-active' : ''}">
+      <button type="button" class="ai-tab-btn" data-session="${esc(t.id)}" data-provider="${esc(t.provider)}" title="${esc(t.title)}">
+        <span class="${t.provider === 'antigravity' ? 'purple' : 'blue'}">${icon(t.provider, 13)}</span>
+        <span class="ellipsis">${esc(t.title)}</span>
+        ${t.status === 'running' ? '<span class="fleet-spin"></span>' : ''}
+      </button>
+      <button type="button" class="ai-tab-close" data-close-tab="${esc(t.key)}" aria-label="关闭标签">×</button>
+    </div>`,
+    )
+    .join('');
+  const quickStarters = ['汇报当前进度', '运行测试并总结', '清理并提交变更'];
+  main.innerHTML = `<div class="ai-shell">
+    <div class="ai-tabbar">
+      <div class="ai-tabs" role="tablist" aria-label="已打开的会话">
+        ${tabsHtml}
+        <button type="button" class="ai-tab-new ${!a ? 'is-active' : ''}" data-act="new" title="新建 AI 任务">${icon('plus', 14)}<span>新建任务</span></button>
+      </div>
+      <div id="connection" class="ag-inline" hidden></div>
+    </div>
+    <div class="ai-stage">
+      ${
+        a
+          ? '<div class="ai-thread" id="conversation"></div>'
+          : `<div class="ai-welcome">
+              <div class="welcome-mark"><img src="/icon.png" alt="Undef"></div>
+              <h2>分派新任务</h2>
+              <p>选择目标工作目录，向本机 Codex 或 Antigravity 下发任务；所有进度实时同步到手机与灵动岛。</p>
+              <div class="chips welcome-prompts">${quickStarters.map((t) => `<button type="button" data-prompt>${t}</button>`).join('')}</div>
+            </div>`
+      }
+    </div>
+    <div class="ai-dock">
+      <section id="jobs"></section>
+      <form class="composer-box" id="composer">
+        <div class="composer-extra" id="composer-extra" ${cwd ? '' : 'hidden'}>
+          <div class="composer-cwd-row">
+            <input name="cwd" placeholder="输入或选择工作目录（可选）" list="paths" value="${esc(cwd || a?.cwd)}">
+            <datalist id="paths"></datalist>
+          </div>
+          <div id="folders" class="chips" aria-label="工作目录"></div>
+          <div class="chips" aria-label="常用提示词">${quickStarters.map((t) => `<button type="button" data-prompt>${t}</button>`).join('')}</div>
+        </div>
+        <textarea name="prompt" required rows="2" placeholder="输入消息或分派任务…"></textarea>
+        <div class="composer-bar">
+          <div class="composer-left">
+            <button type="button" class="comp-pill" id="toggle-extra" aria-expanded="${Boolean(cwd)}" title="工作目录与快捷模板">${icon('plus', 14)}<span id="cwd-label">${esc(folderNameOf(cwd || a?.cwd) || '目录与模板')}</span></button>
+            <select class="comp-select" aria-label="发送方式" name="mode">${a?.provider === 'codex' ? '<option value="queue">Codex · queue</option><option value="exec">Codex · exec</option>' : ''}
+              <option value="new">Codex · 新任务</option>
+              <option value="ag" ${a?.provider === 'antigravity' ? 'selected' : ''}>Antigravity${a?.provider === 'antigravity' ? ' · 继续' : ' · 新建'}</option>
+            </select>
+          </div>
+          <div class="composer-right">
+            <span class="comp-hint">Ctrl + ↵</span>
+            <button class="comp-send primary" type="submit" aria-label="发送">${icon('send', 16)}<span>发送</span></button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>`;
   if (a) {
     conversation(a);
-    $('.timeline').scrollTop = $('.timeline').scrollHeight;
+    const tl = $('.timeline');
+    if (tl) tl.scrollTop = tl.scrollHeight;
   }
   refreshFolders();
-  refreshSessionsUI();
+  connectionBadge();
   jobsUI();
-  $('#filter-ai').oninput = refreshSessionsUI;
   const form = $('#composer'),
     { mode, cwd: field, prompt } = form.elements,
-    submit = $('.primary', form);
+    submit = $('.primary', form),
+    extra = $('#composer-extra'),
+    toggleExtra = $('#toggle-extra'),
+    cwdLabel = $('#cwd-label');
+  const syncCwdLabel = () => {
+    cwdLabel.textContent = folderNameOf(field.value) || '目录与模板';
+  };
+  field.oninput = syncCwdLabel;
+  toggleExtra.onclick = () => {
+    extra.hidden = !extra.hidden;
+    toggleExtra.setAttribute('aria-expanded', String(!extra.hidden));
+  };
   mode.onchange = () => {
-    field.hidden = $('#folders').hidden = mode.value === 'ag';
+    const isAg = mode.value === 'ag';
+    field.hidden = $('#folders').hidden = isAg;
   };
   mode.onchange();
   if (draft) prompt.value = draft;
@@ -636,9 +893,10 @@ function ai(main, { cwd, draft }) {
     }
     if (b.dataset.folder) {
       field.value = b.dataset.folder;
+      syncCwdLabel();
       prompt.focus();
     }
-    if (b.dataset.act === 'new') emit('navigate', { view: 'ai' });
+    if (b.dataset.act === 'new') emit('navigate', { view: 'ai', fresh: true });
     if (b.dataset.act === 'annotate') {
       const prop = b.dataset.prop,
         value = !s.selected[prop];
@@ -685,7 +943,7 @@ function telemetry(m) {
     memory = m.memory || {},
     gpu = [m.gpu || m.gpus].flat().filter(Boolean);
   $('#telemetry').innerHTML =
-    `<section class="bento stack"><div class="row"><h2>${icon('cpu')} CPU · ${pct(cpu.percent)}</h2>${status(m.source || '等待数据', 'blue')}</div>
+    `<section class="bento stack"><div class="row"><h2>${icon('cpu')} CPU · ${pct(cpu.percent)}</h2><small>${esc(m.source || '等待数据')}</small></div>
 <small>${esc(cpu.model)} · ${number(cpu.cores ?? cpu.logicalCores ?? cpu.count)} 核</small>
 <div class="rates"><span>CPU ${pct(cpu.percent)}</span><span>内存 ${pct(memory.percent)}</span></div>${chart()}</section>
 <section class="bento stack"><h2>${icon('disk')} 内存与磁盘</h2><div class="row">内存<small>${memCaption(memory)}</small></div>${bar(memory.percent)}${diskList(m.disks)}

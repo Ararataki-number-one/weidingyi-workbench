@@ -25,7 +25,7 @@ import {
   views,
   subagentSwitch,
   render,
-  sessions,
+  fleetList,
   refreshConversation,
   refreshSessionsUI,
   paintLive,
@@ -47,6 +47,10 @@ let stream,
   routeId = 0,
   filter = 'all',
   initialized = false;
+
+s.openTabs = [];
+s.inspectorTab = 'session';
+
 const readLocal = () => {
   try {
     return JSON.parse(localStorage.getItem(key));
@@ -55,8 +59,8 @@ const readLocal = () => {
   }
 };
 function layout(value) {
-  s.desktop = { theme: 'defaultLight', detached: {}, ...value };
-  if (!Object.hasOwn(themes, s.desktop.theme)) s.desktop.theme = 'system';
+  s.desktop = { theme: 'obsidianDark', detached: {}, ...value };
+  if (!Object.hasOwn(themes, s.desktop.theme)) s.desktop.theme = 'obsidianDark';
   document.documentElement.dataset.theme = s.desktop.theme;
   try {
     localStorage.setItem(key, JSON.stringify(s.desktop));
@@ -99,63 +103,137 @@ on('save', (patch) => {
 window.addEventListener('pagehide', () => sync(true));
 window.addEventListener('online', () => sync());
 matchMedia('(prefers-color-scheme: dark)').onchange = () => layout(s.desktop);
-function placeIndicator() {
-  const tab = $('.tabs .is-on'), line = $('.tab-ind');
-  if (!tab || !line) return;
-  const text = tab.querySelector('span');
-  line.style.width = text.offsetWidth + 'px';
-  line.style.transform = 'translateX(' + (tab.offsetLeft + (tab.offsetWidth - text.offsetWidth) / 2) + 'px)';
-}
+
 function cycleTheme() {
-  const order = ['defaultLight', 'obsidianDark', 'warmStudio'];
-  const current = s.desktop.theme === 'system'
-    ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'obsidianDark' : 'defaultLight')
-    : s.desktop.theme;
+  const order = ['obsidianDark', 'defaultLight', 'warmStudio'];
+  const current =
+    s.desktop.theme === 'system'
+      ? matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'obsidianDark'
+        : 'defaultLight'
+      : s.desktop.theme;
   emit('save', { theme: order[(order.indexOf(current) + 1) % order.length] });
 }
+
+const navGlyphs = {
+  overview: 'overview',
+  ai: 'ai',
+  desktop: 'desktop',
+  island: 'island',
+  remote: 'remote',
+  settings: 'settings',
+};
+const shortLabels = {
+  overview: '总览',
+  ai: 'AI 会话',
+  desktop: '桌面',
+  island: '灵动岛',
+  remote: '控屏',
+  settings: '设置',
+};
+
+function rememberTab(session) {
+  if (!session?.id || !session?.provider) return;
+  const tabKey = session.provider + ':' + session.id;
+  const existing = s.openTabs.find((t) => t.key === tabKey);
+  if (existing) {
+    existing.title = session.title || existing.title;
+    existing.status = session.status || existing.status;
+    return;
+  }
+  s.openTabs.push({
+    key: tabKey,
+    id: session.id,
+    provider: session.provider,
+    title: session.title || session.preview || '未命名会话',
+    status: session.status || 'idle',
+  });
+  if (s.openTabs.length > 6) s.openTabs.shift();
+}
+
 function chrome() {
   const shell = $('#shell');
   if (mode === 'island') {
     shell.replaceChildren();
     return;
   }
-  const nav = Object.entries(views).map(([id, title]) =>
-    `<button class="tab" data-view="${id}"><span>${title}</span></button>`).join('');
-  shell.innerHTML = `<header class="nav" id="topbar"><div class="nav-in">
-    <div class="brand"><button class="brand-btn" data-view="overview" aria-label="Undef"><img class="brand-wordmark" src="/wordmark.png" alt="Undef"></button>
-    <span class="brand-sub" id="topPulse">正在同步系统状态…</span></div>
-    <nav class="tabs" id="mainNav" aria-label="主视图">${nav}<span class="tab-ind" aria-hidden="true"></span></nav>
-    <div class="nav-right"><button class="update-pill" data-act="open-update" hidden></button>
-    <button class="pill-search" data-act="search" aria-label="全局搜索" title="搜索 · / 或 Ctrl+K">${icon('search')}<span>搜索 · /</span></button>
-    ${btn('cycle-theme', 'theme', '切换主题 · Alt+Shift+T')}
-    ${isDesktopApp ? '' : btn('toggle-island', 'island', '灵动岛', 'aria-pressed="false"')}
-    ${btn('inspector', 'right', '切换检查器')}</div></div></header>
-    <aside class="sidebar">
-    <div class="row"><h3>AI 会话</h3>${btn('new-chat', 'plus', '新建 AI 会话')}</div>
-    <label class="filter">${icon('search', 16)}<input type="search" placeholder="搜索会话" aria-label="搜索会话"></label>
-    <div class="segments">${['all', 'codex', 'antigravity'].map((p, i) => `<button data-filter="${p}">${['全部', 'Codex', 'Antigravity'][i]}</button>`).join('')}</div>
-    ${subagentSwitch()}<div id="quick"></div><footer><i class="beacon"></i><span id="connection-label">正在连接</span><small>v${esc(s.health.version)}</small></footer></aside>
+  const railButtons = Object.entries(views)
+    .map(
+      ([id, title]) =>
+        `<button class="rail-btn" data-view="${id}" title="${title}" aria-label="${title}">${icon(navGlyphs[id] || 'spark', 19)}<span class="rail-label">${shortLabels[id] || title}</span></button>`,
+    )
+    .join('');
+  shell.innerHTML = `<nav class="rail" id="mainNav" aria-label="主视图">
+      <button class="rail-brand" data-view="overview" title="Undef 工作台" aria-label="Undef"><img src="/icon.png" alt="Undef"></button>
+      <div class="rail-items">${railButtons}</div>
+      <div class="rail-foot">
+        <button class="rail-btn" data-act="cycle-theme" title="切换主题 · Alt+Shift+T" aria-label="切换主题">${icon('theme', 18)}</button>
+      </div>
+    </nav>
+    <header class="nav" id="topbar"><div class="nav-in">
+      <div class="brand">
+        <button class="icon fleet-toggle" data-act="fleet-drawer" title="会话侧栏" aria-label="会话侧栏">${icon('sidebar', 18)}</button>
+        <button class="brand-btn" data-view="overview" aria-label="Undef"><img class="brand-wordmark" src="/wordmark.png" alt="Undef"></button>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <span class="view-crumb" id="viewCrumb">总览</span>
+        <span class="brand-sub" id="topPulse">正在同步状态…</span>
+      </div>
+      <div class="nav-right">
+        <button class="update-pill" data-act="open-update" hidden></button>
+        <button class="pill-search" data-act="search" aria-label="全局搜索" title="搜索 · / 或 Ctrl+K">${icon('search', 14)}<span>搜索</span><kbd>/</kbd></button>
+        ${btn('cycle-theme', 'theme', '切换主题 · Alt+Shift+T', 'data-mobile-only')}
+        ${btn('inspector', 'right', '切换检查器')}
+      </div>
+    </div></header>
+    <aside class="sidebar" id="fleetSidebar">
+      <div class="sidebar-head">
+        <h3>AI 舰队</h3>
+        <div class="tools">${btn('new-chat', 'plus', '新建 AI 任务')}</div>
+      </div>
+      <label class="filter">${icon('search', 15)}<input type="search" placeholder="搜索会话、项目或模型…" aria-label="搜索会话"></label>
+      <div class="segments">${['all', 'codex', 'antigravity'].map((p, i) => `<button type="button" data-filter="${p}">${['全部', 'Codex', 'AG'][i]}</button>`).join('')}</div>
+      ${subagentSwitch()}
+      <div id="quick"></div>
+      <footer class="fleet-foot">
+        <span id="connection-label" class="conn-text">连接中</span>
+        <span id="fleet-stat" class="fleet-stat"></span>
+        <small>v${esc(s.health.version)}</small>
+      </footer>
+    </aside>
     <main class="page"><h1 hidden></h1><div id="view" class="stack"></div></main>
-    <div id="shade"></div><aside class="inspector"><div class="row"><h2>检查器</h2>${btn('inspector', 'right', '收起检查器')}</div><div id="inspection"></div></aside>`;
+    <div id="shade"></div>
+    <aside class="inspector" id="rightInspector">
+      <div class="inspector-head">
+        <div class="inspector-tabs" role="tablist" aria-label="检查器视图">
+          <button type="button" role="tab" data-insp="session" aria-selected="true">会话</button>
+          <button type="button" role="tab" data-insp="files" aria-selected="false">目录</button>
+          <button type="button" role="tab" data-insp="host" aria-selected="false">主机</button>
+        </div>
+        ${btn('inspector', 'x', '收起检查器')}
+      </div>
+      <div id="inspection"></div>
+    </aside>`;
   $('.filter input').oninput = quick;
-  $('#shade').onclick = () => body.classList.remove('drawer');
-  new ResizeObserver(placeIndicator).observe($('.tabs'));
-  document.fonts.ready.then(placeIndicator);
+  $('#shade').onclick = () => {
+    body.classList.remove('drawer', 'fleet-open');
+  };
   quick();
 }
+
 function quick() {
   if (!$('#quick')) return;
-  const q = $('.filter input').value.toLowerCase();
-  $$('[data-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === filter)));
-  $('#quick').innerHTML = sessions(
-    s.sessions.filter(
-      (a) =>
-        (filter === 'all' || a.provider === filter) &&
-        [a.title, a.preview, a.model].join(' ').toLowerCase().includes(q),
-    ),
-    true,
+  const q = $('.filter input')?.value.toLowerCase() || '';
+  $$('[data-filter]').forEach((b) =>
+    b.setAttribute('aria-pressed', String(b.dataset.filter === filter)),
   );
+  const filtered = s.sessions.filter(
+    (a) =>
+      (filter === 'all' || a.provider === filter) &&
+      [a.title, a.preview, a.model, a.cwd].join(' ').toLowerCase().includes(q),
+  );
+  $('#quick').innerHTML = fleetList(filtered);
 }
+
 function route() {
   const [view, provider, id] = location.hash.slice(1).split('/');
   return {
@@ -164,9 +242,23 @@ function route() {
     id: id ? decodeURIComponent(id) : undefined,
   };
 }
+
 async function navigate(options) {
-  const { view = 'overview', provider, id, cwd, target } = options;
+  let { view = 'overview', provider, id, cwd, target, fresh = false } = options;
   if (!Object.hasOwn(views, view)) return;
+
+  // Orca-style UX: entering AI view without explicit fresh/cwd/draft auto-opens the active or latest thread
+  if (view === 'ai' && !id && !fresh && !cwd && !options.draft && s.sessions.length) {
+    const preferred =
+      s.selected ||
+      s.sessions.find((item) => item.status === 'running') ||
+      s.sessions[0];
+    if (preferred?.id && preferred?.provider) {
+      provider = preferred.provider;
+      id = preferred.id;
+    }
+  }
+
   const hash = '#' + view + (id ? '/' + enc(provider) + '/' + enc(id) : '');
   if (mode === 'island' || (mode === 'desktop' && view !== 'desktop')) {
     sessionStorage.setItem('undef.open', JSON.stringify({ cwd, target, draft: options.draft }));
@@ -175,12 +267,13 @@ async function navigate(options) {
   }
   if (mode === 'workbench' && hash !== location.hash && (location.hash || view !== 'overview'))
     history.pushState(null, '', hash);
-  body.classList.remove('drawer');
+  body.classList.remove('drawer', 'fleet-open');
   const ticket = ++routeId;
   let selected;
   if (id && view === 'ai') {
     try {
       selected = await api('ai/sessions/' + enc(provider) + '/' + enc(id));
+      rememberTab(selected);
     } catch (err) {
       report(err);
     }
@@ -189,53 +282,84 @@ async function navigate(options) {
   s.view = view;
   s.selected = selected;
   $('h1').textContent = views[view];
+  if ($('#viewCrumb')) $('#viewCrumb').textContent = views[view];
   body.dataset.view = view;
-  $$('nav [data-view]').forEach(b => {
+  $$('#mainNav [data-view]').forEach((b) => {
     const active = view === b.dataset.view;
     b.setAttribute('aria-current', String(active));
     b.classList.toggle('is-on', active);
   });
-  placeIndicator();
   window.scrollTo(0, 0);
-  render($('#view'), options);
+  render($('#view'), { ...options, fresh });
   if (view === 'settings' && target === 'config')
     requestAnimationFrame(() => $('#config')?.scrollIntoView({ block: 'center' }));
   if (view === 'settings' && target === 'app-update')
     requestAnimationFrame(() => $('#app-update')?.scrollIntoView({ block: 'start' }));
   quick();
 }
+
 on('updater_checked', ({ hasUpdate, latestVersion }) => {
   const pill = $('.update-pill');
   if (!pill) return;
   pill.hidden = !hasUpdate;
   pill.textContent = '新版本 v' + latestVersion;
-  placeIndicator();
 });
 on('navigate', navigate);
 window.onpopstate = () => {
   if (initialized && mode === 'workbench') navigate(route());
 };
+
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
-  const { act, view, session, provider, filter: value } = b.dataset;
+  const { act, view, session, provider, filter: value, insp, closeTab } = b.dataset;
+  if (closeTab) {
+    e.stopPropagation();
+    const idx = s.openTabs.findIndex((t) => t.key === closeTab);
+    if (idx >= 0) s.openTabs.splice(idx, 1);
+    const activeKey = s.selected ? s.selected.provider + ':' + s.selected.id : '';
+    if (activeKey === closeTab) {
+      const next = s.openTabs[idx] || s.openTabs[idx - 1];
+      if (next) navigate({ view: 'ai', provider: next.provider, id: next.id });
+      else navigate({ view: 'ai', fresh: true });
+    } else if (s.view === 'ai') {
+      render($('#view'), {});
+    }
+    return;
+  }
+  if (insp) {
+    s.inspectorTab = insp;
+    $$('[data-insp]').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.insp === insp)));
+    inspector();
+    return;
+  }
   if (view) navigate({ view, target: b.dataset.target });
   if (session) navigate({ view: 'ai', provider, id: session });
   if (value) {
     filter = value;
     quick();
   }
-  if (act === 'new-chat') navigate({ view: 'ai' });
+  if (act === 'new-chat') navigate({ view: 'ai', fresh: true });
+  if (act === 'insp-codex' && b.dataset.cwd) navigate({ view: 'ai', cwd: b.dataset.cwd, fresh: true });
+  if (act === 'insp-open' && b.dataset.cwd) post('deskbox/open', { targetPath: b.dataset.cwd }).catch(report);
+  if (act === 'fleet-drawer') {
+    body.classList.remove('drawer');
+    body.classList.toggle('fleet-open');
+  }
   if (act === 'search') search();
   if (act === 'open-update') navigate({ view: 'settings', target: 'app-update' });
   if (act === 'copy-pair') copyPair().catch(report);
-  if (act === 'inspector') body.classList.toggle('drawer');
+  if (act === 'inspector') {
+    body.classList.remove('fleet-open');
+    body.classList.toggle('drawer');
+  }
   if (act === 'cycle-theme') cycleTheme();
   if (act === 'toggle-island') {
     const visible = body.classList.toggle('show-island');
     b.setAttribute('aria-pressed', String(visible));
   }
 });
+
 function marked(text, q) {
   const value = String(text || ''),
     at = value.toLowerCase().indexOf(q.toLowerCase());
@@ -321,7 +445,7 @@ function search() {
 }
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    body.classList.remove('drawer');
+    body.classList.remove('drawer', 'fleet-open');
     if ($('#modal')?.open) $('#modal').close();
   }
   if (e.altKey && e.shiftKey && e.code === 'KeyT' && initialized) {
@@ -329,9 +453,14 @@ document.addEventListener('keydown', (e) => {
     if (!e.repeat) cycleTheme();
     return;
   }
-  if ((e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey &&
-       !e.target.closest('input,textarea,select,[contenteditable]')) ||
-      ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) {
+  if (
+    (e.key === '/' &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !e.target.closest('input,textarea,select,[contenteditable]')) ||
+    ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')
+  ) {
     e.preventDefault();
     search();
   }
@@ -365,6 +494,13 @@ async function loadSessions() {
   const changed = a && data.sessions.find((item) => item.id === a.id && item.provider === a.provider);
   s.sessions = data.sessions;
   s.ag = data.antigravity || {};
+  for (const tab of s.openTabs) {
+    const match = s.sessions.find((x) => x.id === tab.id && x.provider === tab.provider);
+    if (match) {
+      tab.title = match.title || tab.title;
+      tab.status = match.status || tab.status;
+    }
+  }
   if (changed && (changed.updatedAt !== a.updatedAt || changed.messageCount !== a.messageCount))
     refreshConversation().catch(report);
   quick();
@@ -418,14 +554,19 @@ function metrics(m) {
 let refreshTimer;
 function refreshWidgets() {
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => Promise.all([refreshProductivity(), overview()]).catch(report), 120);
+  refreshTimer = setTimeout(
+    () => Promise.all([refreshProductivity(), overview()]).catch(report),
+    120,
+  );
 }
 function connected(value) {
   s.connected = value;
   paintLive();
-  $$('.sidebar footer .beacon,.live-label .beacon').forEach((el) => el.classList.toggle('live', value));
-  if ($('#connection-label')) $('#connection-label').textContent = value ? '实时连接' : '重新连接中';
-  if ($('.live-label')) $('.live-label').lastChild.textContent = value ? ' 实时同步' : ' 连接中';
+  const lbl = $('#connection-label');
+  if (lbl) {
+    lbl.textContent = value ? '已连接' : '重连中';
+    lbl.classList.toggle('is-online', value);
+  }
   inspector();
 }
 function listen() {
@@ -446,6 +587,7 @@ function listen() {
         s.boxes = value;
         if (s.view === 'desktop') boxesView();
         paintLive();
+        inspector();
         overview().catch(report);
       }
       if (name === 'file') refreshFiles();
@@ -455,7 +597,12 @@ function listen() {
         s.summary[name] = value;
         paintLive();
         if (s.health.auth?.local) {
-          api('auth/pairing').then((p) => { s.pairing = p; inspector(); }).catch(() => {});
+          api('auth/pairing')
+            .then((p) => {
+              s.pairing = p;
+              inspector();
+            })
+            .catch(() => {});
         }
         inspector();
       }
@@ -468,14 +615,17 @@ function listen() {
   for (const [name, fn] of Object.entries(events))
     stream.addEventListener(name, (e) => {
       const data = JSON.parse(e.data);
-      if (isDesktopApp) native.then(m => m.forward(name, data));
+      if (isDesktopApp) native.then((m) => m.forward(name, data));
       fn(data);
     });
   let reconnect = false;
   stream.onopen = () => {
     connected(true);
     if (reconnect) {
-      if (isDesktopApp) getUpdaterStatus().then(data => emit('updater_progress', data)).catch(report);
+      if (isDesktopApp)
+        getUpdaterStatus()
+          .then((data) => emit('updater_progress', data))
+          .catch(report);
       refreshWidgets();
       emit('sessions');
       api('state/desktop')
@@ -509,7 +659,7 @@ function login() {
   const el = $('#login');
   if (el.open) return;
   $('#modal').close();
-  el.innerHTML = `<form class="stack"><img width="56" height="56" src="/icon.png" alt="Undef" style="border-radius:14px"><h2>配对 Undef</h2><p>在电脑的「设置 → 手机配对」中扫码或复制配对码。</p>
+  el.innerHTML = `<form class="stack"><img width="52" height="52" src="/icon.png" alt="Undef" style="border-radius:14px"><h2>配对 Undef</h2><p>在电脑的「机房与设置 → 手机配对」中扫码或复制配对码。</p>
     <input type="password" name="token" required autocomplete="off" placeholder="输入配对码"><span role="alert" class="bad"></span><button class="primary">连接工作台</button></form>`;
   el.oncancel = (e) => e.preventDefault();
   $('form', el).onsubmit = async (e) => {
@@ -555,7 +705,9 @@ async function start() {
       s.health.auth.local ? api('auth/pairing') : null,
     ]);
     if ($('#login').open) return;
-    const [desktop, summary, m, prod, list, boxes, jobs, config, pairing] = results.map((r) => r.value);
+    const [desktop, summary, m, prod, list, boxes, jobs, config, pairing] = results.map(
+      (r) => r.value,
+    );
     const dirty = localStorage.getItem(key + '.dirty');
     layout(dirty ? readLocal() : desktop || readLocal());
     if (dirty) {
@@ -601,5 +753,6 @@ async function start() {
     if (navigator.onLine) report(err);
   }
 }
-if (!isDesktopApp && 'serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('/sw.js').catch(report);
+if (!isDesktopApp && 'serviceWorker' in navigator && isSecureContext)
+  navigator.serviceWorker.register('/sw.js').catch(report);
 start();

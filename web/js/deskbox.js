@@ -263,6 +263,8 @@ const settingLabels = new Map(Object.entries({
   Expanded: '保持展开', Smart: '智能', Click: '点击折叠', Free: '自由排列', Bar: '胶囊栏',
   Capsule: '胶囊', Mask: '遮盖敏感内容', None: '未开启', Skip: '跳过敏感内容',
   Light: '浅色', Dark: '深色', System: '跟随系统',
+  DesktopPinned: '固定桌面层', Dynamic: '动态层级', QuickReveal: '快速呼出',
+  Solid: '通透玻璃', Acrylic: '亚克力毛玻璃', Mica: '云母', Square: '直角', Round: '圆角',
 }));
 const settingLabel = value => settingLabels.get(value) ?? value;
 
@@ -270,7 +272,7 @@ function capabilities(settings) {
   const s = settings;
   const opacity = s.opacity == null ? null : Math.round(s.opacity * (s.opacity <= 1 ? 100 : 1)) + '%';
   return [
-    ['theme', '材质与不透明度', join(s.material, opacity, settingLabel(s.theme))],
+    ['theme', '材质与外观', join(settingLabel(s.material), opacity, settingLabel(s.corner), settingLabel(s.layerMode))],
     ['island', '胶囊模式', join(...[s.collapsedStyle, s.capsuleArrangement, s.collapseBehavior].map(settingLabel))],
     ['merge', '自动整理', join(flag(s.autoOrganizeEnabled), s.rulesCount != null ? s.rulesCount + ' 条规则' : null,
       s.autoOrganizeEnabled && s.autoOrganizeDelaySec != null ? s.autoOrganizeDelaySec + ' 秒' : null)],
@@ -279,20 +281,29 @@ function capabilities(settings) {
   ].map(([glyph, title, value]) => `<div><small>${icon(glyph, 15)}${title}</small><strong>${esc(value)}</strong></div>`).join('');
 }
 
-function instance(w) {
+function instance(w, sharedMonitor) {
   const key = String(typeof w.kind === 'number' ? kindOrder[w.kind] : w.kind).toLowerCase().replace(/[_ -]/g, '');
   const [glyph, kind] = Object.hasOwn(widgetKinds, key) ? widgetKinds[key] :
     w.mappedFolderPath ? widgetKinds.folder : ['desktop', w.kind || '小组件'];
   const monitor = typeof w.monitor === 'object' ? w.monitor?.name || w.monitor?.deviceName : w.monitor;
   const path = w.mappedFolderPath;
-  return `<article class="hub-tile">
-    <div class="hub-line"><span class="hub-glyph">${icon(glyph, 21)}</span>
-    <div class="grow"><h3>${esc(w.name || kind)}</h3><small>${esc(join(kind, monitor ?? '默认显示器'))}</small></div>
-    ${chip(w.disabled ? '停用' : w.visible === false ? '隐藏' : w.collapsed ? '折叠' : '可见', !w.disabled && w.visible !== false && !w.collapsed)}</div>
-    ${path ? `<small class="ellipsis" title="${esc(path)}">${esc(path)}</small>
-      <div class="tools wrap">${btn('work-here', 'codex', '用 Codex 在此干活', `data-path="${esc(path)}"`, '用 Codex 在此干活')}
-      ${btn('open-dir', 'open', '打开目录', `data-path="${esc(path)}"`, '打开目录')}</div>` :
-      w.managedFolderName ? `<small>${esc(w.managedFolderName)}</small>` : ''}</article>`;
+  const isLive = !w.disabled && w.visible !== false && !w.collapsed;
+  const stateText = w.disabled ? '已停用' : w.visible === false ? '已隐藏' : w.collapsed ? '已折叠' : '桌面可见';
+  const subParts = [kind, monitor && monitor !== sharedMonitor ? monitor : null].filter(Boolean).join(' · ');
+  return `<article class="desk-row ${isLive ? 'is-live-row' : 'is-dim-row'}">
+    <span class="hub-glyph">${icon(glyph, 17)}</span>
+    <div class="desk-row-main">
+      <div class="desk-row-head">
+        <b class="ellipsis">${esc(w.name || kind)}</b>
+        <span class="desk-state ${isLive ? 'is-live' : ''}">${esc(stateText)}</span>
+      </div>
+      <small class="ellipsis" title="${esc(path || subParts)}">${esc(path || w.managedFolderName || subParts)}</small>
+    </div>
+    ${path ? `<div class="desk-row-acts">
+      <button type="button" class="ghost-act" data-act="work-here" data-path="${esc(path)}">${icon('codex', 14)}<span>Codex</span></button>
+      <button type="button" class="ghost-act" data-act="open-dir" data-path="${esc(path)}">${icon('open', 14)}<span>打开</span></button>
+    </div>` : ''}
+  </article>`;
 }
 
 function packages(list = []) {
@@ -328,7 +339,21 @@ function preview(plan) {
 function setupDesk(root) {
   const find = selector => $(selector, root);
   const path = find('#organize-path'), shortcuts = find('#shortcuts'), result = find('#move-preview');
-  let data = {}, plan, scan = 0, revision = 0, moving = false, initialized = false;
+  let data = {}, plan, scan = 0, revision = 0, moving = false, initialized = false, desktopIcons = { supported: false, visible: null };
+  function updateDesktopIconsButton() {
+    const button = find('[data-act="toggle-desktop-icons"]');
+    if (!button) return;
+    button.hidden = desktopIcons.supported === false && desktopIcons.visible === null;
+    button.textContent = desktopIcons.visible === false ? '显示系统桌面图标' : '隐藏系统桌面图标';
+  }
+  async function syncDesktopIcons() {
+    try {
+      desktopIcons = await api('native/deskbox/desktop-icons');
+    } catch {
+      desktopIcons = { supported: false, visible: null };
+    }
+    if (root.isConnected) updateDesktopIconsButton();
+  }
   function reset() {
     scan++;
     plan = null;
@@ -360,11 +385,17 @@ function setupDesk(root) {
       const version = settings.lastRunVersion;
       find('#desk-version').textContent = version ? 'v' + String(version).replace(/^v/i, '') : '';
       find('#desk-caps').innerHTML = capabilities(settings);
-      find('#instances').innerHTML = widgets.map(instance).join('') || '<small>暂无桌面盒子或小组件</small>';
+      const monitors = [...new Set(widgets.map(w => typeof w.monitor === 'object' ? w.monitor?.name || w.monitor?.deviceName : w.monitor).filter(Boolean))];
+      const sharedMonitor = monitors.length === 1 ? monitors[0] : null;
+      const monBadge = find('#desk-monitor');
+      if (monBadge) monBadge.textContent = sharedMonitor ? `显示器 ${sharedMonitor}` : '';
+      const sorted = [...widgets].sort((a, b) => Number(Boolean(b.mappedFolderPath)) - Number(Boolean(a.mappedFolderPath)));
+      find('#instances').innerHTML = sorted.map(w => instance(w, sharedMonitor)).join('') || '<small>暂无桌面盒子或小组件</small>';
       find('#instance-count').textContent = widgets.length;
       find('#desk-packages').innerHTML = packages(data.packagedWidgets);
       find('#move-history').innerHTML = historyRows(data.organizeHistory);
       targets();
+      syncDesktopIcons();
     } catch {
       if (ticket !== revision || !root.isConnected) return;
       message.textContent = '暂时无法同步 DeskBox，在线文件夹和跨端工具仍可用。';
@@ -401,6 +432,36 @@ function setupDesk(root) {
     const { act, op } = b.dataset;
     const targetPath = path.value, includeShortcuts = shortcuts.checked;
     if (act === 'refresh-desk') return reload();
+    if (act === 'toggle-desktop-icons') {
+      const next = desktopIcons.visible === false;
+      await pairedAction(async () => {
+        desktopIcons = await api('native/deskbox/desktop-icons', 'POST', { visible: next }, { explicit: true });
+      });
+      updateDesktopIconsButton();
+      toast(desktopIcons.visible ? '已显示 Windows 原生桌面图标' : '已隐藏 Windows 原生桌面图标');
+      return;
+    }
+    if (act === 'style-preset') {
+      const preset = b.dataset.preset;
+      const label = preset === 'translucent-glass' ? '通透玻璃分区风格' : '默认 Mica 风格';
+      await pairedAction(async () => {
+        if (window.__TAURI_INTERNALS__) {
+          const bridge = await import('./native-bridge.js');
+          const before = await bridge.desktopStatus().catch(() => ({ boxes: false }));
+          if (before.boxes) await bridge.invoke('set_deskbox_running', { enabled: false });
+          try {
+            await api('native/deskbox/preset', 'POST', { preset }, { explicit: true });
+          } finally {
+            if (before.boxes) await bridge.invoke('set_deskbox_running', { enabled: true });
+          }
+          toast('已切换为' + label + '并重载桌面盒');
+        } else {
+          await api('native/deskbox/preset', 'POST', { preset }, { explicit: true });
+          toast('已保存' + label + '（桌面引擎重载后生效）');
+        }
+      });
+      return reload();
+    }
     if (act === 'work-here') return emit('navigate', { view: 'ai', cwd: b.dataset.path });
     if (act === 'open-dir') {
       const path = b.dataset.path;
@@ -457,26 +518,30 @@ function setupDesk(root) {
 
 export function deskbox(main, { target } = {}) {
   main.innerHTML = `<div class="engine-hub desk-hub">
-    <section class="hub-panel hub-hero">
-      <div class="row wrap"><div class="hub-line"><span class="hub-mark">${icon('desktop', 28)}</span>
-      <div><small>DeskBox WinUI 3 原生引擎 <span id="desk-version"></span></small>
-        <div class="hub-line wrap"><h2>桌面整理</h2>
-        <span class="hub-chip" role="status" data-engine-status>${window.__TAURI_INTERNALS__ ? '检测中…' : '浏览器远程模式'}</span></div></div></div>
-      ${btn('refresh-desk', 'refresh', '同步桌面状态', '', '同步状态')}</div>
+    <section class="hub-panel hub-hero hub-hero-slim">
+      <div class="row wrap"><div class="hub-line"><span class="hub-mark">${icon('desktop', 22)}</span>
+      <div><div class="hub-line wrap"><h2>DeskBox 原生引擎 <small id="desk-version"></small></h2>
+        <span class="desk-mode-badge" role="status" data-engine-status>${window.__TAURI_INTERNALS__ ? '检测中…' : '远程只读视图'}</span></div>
+        <div class="desk-keys-inline">${[['Alt+D','全局搜索'],['Alt+V','剪贴板'],['Space','快览'],['F7','唤起']]
+        .map(([key, title]) => `<span><kbd>${key}</kbd>${title}</span>`).join('')}</div></div></div>
       <div class="tools wrap">
-        ${engineButton('visibility', 'screen', '显隐全部盒子')}
-        ${engineButton('folder', 'plus', '新建桌面文件夹盒')}
-        ${engineButton('settings', 'settings', 'DeskBox 设置与格子工坊')}
+        ${engineButton('visibility', 'screen', '显隐盒子')}
+        ${engineButton('folder', 'plus', '新建盒')}
+        ${engineButton('settings', 'settings', '引擎设置')}
         <button data-native="power" class="primary">启动引擎</button>
-      </div>
-      <div class="desk-keys">${[['Alt+D','全局搜索'],['Alt+V','剪贴板快贴'],['Space','空格快览'],['F7','唤起桌面盒']]
-        .map(([key, title]) => `<span><kbd>${key}</kbd>${title}</span>`).join('')}</div>
+        ${btn('refresh-desk', 'refresh', '同步桌面状态', '', '同步')}
+      </div></div>
       <small id="desk-info" role="status"></small>
     </section>
     <section class="hub-panel">
-      <div class="row wrap"><h2>桌面盒子与外观 <span class="hub-chip" id="instance-count"></span></h2>
-        ${engineButton('settings', 'settings', '去 DeskBox 细调')}</div>
-      <div id="desk-caps"></div><div class="hub-grid" id="instances">正在同步桌面实例…</div>
+      <div class="row wrap"><div class="hub-line"><h2>桌面盒子与外观</h2><span class="hub-chip" id="instance-count"></span><small id="desk-monitor"></small></div>
+        <div class="tools wrap">
+          <button class="action" data-act="style-preset" data-preset="translucent-glass">${icon('theme', 14)}通透分区预设</button>
+          <button class="action" data-act="style-preset" data-preset="default-mica">默认 Mica</button>
+          <button class="action" data-act="toggle-desktop-icons" hidden>隐藏系统桌面图标</button>
+          ${engineButton('settings', 'settings', '细调')}
+        </div></div>
+      <div id="desk-caps"></div><div class="desk-list" id="instances">正在同步桌面实例…</div>
     </section>
     <section class="hub-panel"><h2>${icon('overview')} Undef 官方 WinUI 3 小组件工坊</h2>
       <div class="hub-grid duo" id="desk-packages">${packages()}</div>

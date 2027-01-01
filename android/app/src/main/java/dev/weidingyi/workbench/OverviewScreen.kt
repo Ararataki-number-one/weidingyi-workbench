@@ -50,19 +50,16 @@ fun OverviewScreen() {
         }
     }
     Page {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            Glass {
-                IconButton({ n.tab = 1 }, Modifier.size(44.dp)) {
-                    Icon(painterResource(R.drawable.ic_screen), "远程控屏")
-                }
-                IconButton({ n.tab = 2 }, Modifier.size(44.dp)) {
-                    Icon(painterResource(R.drawable.ic_box), "桌面盒子")
-                }
-                IconButton({ n.tab = 4 }, Modifier.size(44.dp)) { Icon(Icons.Default.Settings, "设置") }
-                IconButton({ n.search = true }, Modifier.size(44.dp)) { Icon(Icons.Default.Search, "全局搜索") }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            LargeTitle("机房")
+            Spacer(Modifier.weight(1f))
+            IconButton({ n.search = true }, Modifier.size(40.dp)) {
+                Icon(Icons.Default.Search, "全局搜索", tint = p.ink)
+            }
+            IconButton({ n.tab = 4 }, Modifier.size(40.dp)) {
+                Icon(Icons.Default.Settings, "设置", tint = p.ink)
             }
         }
-        LargeTitle("机房")
         h.updates.info?.takeIf { it.hasUpdate }?.let { update ->
             Bento(click = {
                 n.focusUpgrade = true
@@ -172,15 +169,16 @@ private fun UsageCard(usage: Obj) {
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            days.forEach { day ->
+            days.forEachIndexed { idx, day ->
                 val ratio = (day.number("tokens") / peak).toFloat().coerceIn(0f, 1f)
+                val isToday = idx == days.lastIndex
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.height(50.dp), contentAlignment = Alignment.BottomCenter) {
                         Box(Modifier.width(16.dp).height((2 + 46 * ratio).dp)
-                            .background(p.running, RoundedCornerShape(4.dp)))
+                            .background(if (isToday) p.brandSolid else p.sub.copy(alpha = .35f), RoundedCornerShape(4.dp)))
                     }
                     Text(day.s("date").takeLast(5).replace('-', '/'), maxLines = 1,
-                        fontSize = 10.sp, color = p.sub)
+                        fontSize = 11.sp, color = if (isToday) p.ink else p.sub)
                 }
             }
         }

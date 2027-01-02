@@ -1,7 +1,7 @@
 // Undef Browser Companion — Active Video DOM & Subtitle Extractor (GPL-3.0-only)
 // Runs on Douyin, Bilibili, YouTube, NetEase, QQ Music.
 // Finds the active visible playing <video> (essential for Douyin's multi-video vertical feed),
-// extracts song metadata (《歌名》, #hashtags, @mentions, music bar, CC captions) and syncs at ~450ms.
+// extracts song metadata (《歌名》, #hashtags, @mentions, music bar, CC captions) and syncs at ~250ms.
 
 (() => {
   if (window.__undefVideoLyricsMounted) return;
@@ -24,19 +24,44 @@
     return { area: x * y, ratio: (x * y) / total };
   }
 
+  function inViewport(rect) {
+    return rect.top >= -40 && rect.bottom <= window.innerHeight + 40
+      && rect.bottom > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth && rect.right > 0;
+  }
+
+  function slideOnScreen(rect) {
+    if (inViewport(rect)) return true;
+    const vis = visibleArea(rect);
+    // Accept tall portrait/cover videos spanning the viewport, while rejecting half-offscreen adjacent swiper slides
+    return (rect.top <= 40 && rect.bottom >= window.innerHeight - 40 && vis.area >= 8000) || vis.ratio >= 0.78;
+  }
+
   function findActiveVideo() {
     const videos = [...document.querySelectorAll('video')];
     let best = null;
     let bestScore = -1;
+    let bgPlaying = null;
     for (const v of videos) {
-      if (v.readyState < 1) continue;
+      if (v.readyState < 1 && (v.paused || !v.src)) continue;
+      const isPlaying = !v.paused && !v.ended;
+      const audible = !v.muted && v.volume > 0;
       const rect = v.getBoundingClientRect();
-      if (rect.width < 120 || rect.height < 120) continue;
       const vis = visibleArea(rect);
-      if (vis.area < 8000) continue;
+      const slide = site === 'douyin' && v.closest?.(slideSelector);
+      const slideRect = slide ? slide.getBoundingClientRect() : null;
+      const onScreen = rect.width >= 120 && rect.height >= 120 && vis.area >= 8000
+        && (site !== 'douyin' || (slideOnScreen(rect) && (!slideRect || slideOnScreen(slideRect))));
+      if (!onScreen) {
+        // Keep syncing when user minimizes Edge or listens to a background tab with audio!
+        if (document.hidden && isPlaying && audible && !bgPlaying) bgPlaying = v;
+        continue;
+      }
       let score = vis.ratio * 300;
-      if (!v.paused && !v.ended) score += 1000;
-      if (!v.muted && v.volume > 0) score += 400;
+      if (inViewport(rect)) score += 600;
+      if (slideRect && inViewport(slideRect)) score += 500;
+      if (slide?.classList?.contains('swiper-slide-active')) score += 800;
+      if (isPlaying) score += 1000;
+      if (audible) score += 400;
       if (v.currentTime > 0) score += 120;
       if (v.duration > 3) score += 80;
       if (score > bestScore) {
@@ -44,35 +69,60 @@
         best = v;
       }
     }
-    return best;
+    return best || bgPlaying;
   }
 
+  const slideSelector = '.swiper-slide, [data-e2e="feed-active-video"], [data-e2e="detail-video-container"]';
+
   function findDouyinCard(video) {
-    if (!video) return document.body;
-    let el = video;
-    for (let i = 0; i < 16 && el && el !== document.body; i++) {
-      const e2e = el.getAttribute?.('data-e2e') || '';
-      const cls = typeof el.className === 'string' ? el.className : '';
-      if (
-        e2e === 'feed-active-video' ||
-        e2e === 'detail-video-container' ||
-        cls.includes('swiper-slide-active') ||
-        el.querySelector?.('[data-e2e="video-desc"]')
-      ) {
-        return el;
+    for (let el = video.parentElement; el && el !== document.body; el = el.parentElement) {
+      const boundary = el.matches?.(slideSelector) || el.classList?.contains('swiper-slide-active');
+      const rect = el.getBoundingClientRect();
+      const usable = document.hidden || (rect.width && rect.height && slideOnScreen(rect));
+      if (usable) {
+        if (boundary) return el;
+        // Never climb into a shared wrapper or fall back to document.body.
+        if (el.querySelectorAll('video').length > 1) break;
+        if (el.querySelector('[data-e2e="video-desc"]')) return el;
       }
-      el = el.parentElement;
+      if (boundary) break;
     }
-    return video.closest?.('[data-e2e*="video"], [class*="slide"], [class*="player"]') || document.body;
+    return video;
+  }
+
+  function belongsToCard(node, root) {
+    const slide = node.closest?.(slideSelector);
+    return !slide || slide === root || slide.contains(root);
+  }
+
+  function douyinKey(video) {
+    let id = '';
+    for (let el = video; el && el !== document.body; el = el.parentElement) {
+      id = el.getAttribute('data-e2e-vid') || el.getAttribute('aweme_id')
+        || el.getAttribute('data-aweme-id') || el.getAttribute('data-aweme_id');
+      if (id || el.matches?.(slideSelector)) break;
+    }
+    id ||= new URLSearchParams(location.search).get('modal_id') || /\/video\/(\d+)/.exec(location.pathname)?.[1] || '';
+    // Ignore rotating CDN signatures. Only send a short hash of the media
+    // path, never the signed playback URL or an account-specific query.
+    const src = (video.currentSrc || video.src || '').split(/[?#]/)[0].replace(/^https?:\/\/[^/]+/, '');
+    let hash = 2166136261;
+    for (let i = 0; i < src.length; i++) hash = Math.imul(hash ^ src.charCodeAt(i), 16777619);
+    return `douyin|${id}|${src ? (hash >>> 0).toString(36) : ''}`;
   }
 
   function extractVisibleText(root, selectors) {
     for (const sel of selectors) {
       const nodes = root.querySelectorAll?.(sel) || [];
       for (const node of nodes) {
-        const rect = node.getBoundingClientRect();
-        if (rect.width < 10 || rect.height < 8) continue;
-        if (rect.bottom < 0 || rect.top > window.innerHeight) continue;
+        if (!document.hidden) {
+          const rect = node.getBoundingClientRect();
+          if (rect.width < 10 || rect.height < 8) continue;
+          if (site === 'douyin' && (!inViewport(rect) || !belongsToCard(node, root))) continue;
+          if (rect.bottom < 0 || rect.top > window.innerHeight) continue;
+        } else if (site === 'douyin' && !belongsToCard(node, root)) {
+          continue;
+        }
         const t = clean(node.innerText || node.textContent);
         if (t) return t;
       }
@@ -91,6 +141,7 @@
       const tag = node.tagName;
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') continue;
       const rect = node.getBoundingClientRect();
+      if (!inViewport(rect) || !belongsToCard(node, card)) continue;
       if (rect.width < 30 || rect.height < 12 || rect.height > 220) continue;
       // Lower-left overlay above the bottom video player control bar
       if (rect.left > window.innerWidth * 0.55 || rect.right > window.innerWidth * 0.72) continue;
@@ -124,6 +175,7 @@
 
   function extractContext(video) {
     let title = clean(document.title);
+    let videoKey = `${site}|${location.pathname}${location.search}`;
     let desc = '';
     let musicTitle = '';
     let author = '';
@@ -133,6 +185,7 @@
 
     if (site === 'douyin') {
       const card = findDouyinCard(video);
+      videoKey = douyinKey(video);
       desc = extractVisibleText(card, [
         '[data-e2e="video-desc"]',
         '[data-e2e="detail-video-info"]',
@@ -151,7 +204,18 @@
         '[class*="music-info"]',
         '[class*="video-music"]',
       ]);
-      if (!desc) desc = extractDouyinLowerLeftFallback(card);
+      if (!desc && card !== video) desc = extractDouyinLowerLeftFallback(card);
+      if (videoKey === 'douyin||') videoKey += desc.slice(0, 48) + '|' + author.slice(0, 20);
+      if (location.pathname === '/' || location.pathname.startsWith('/jingxuan')) title = '';
+      // A recycled card may retain the previous overlay for several frames.
+      if (lastPayload && lastPayload.videoKey !== videoKey) {
+        previousOverlay = lastPayload;
+        overlayUntil = Date.now() + 900;
+      }
+      if (previousOverlay && Date.now() < overlayUntil) {
+        if (desc === previousOverlay.desc) desc = '';
+        if (musicTitle === previousOverlay.musicTitle) musicTitle = '';
+      }
     } else if (site === 'bilibili') {
       title = extractVisibleText(document, ['h1.video-title', '.video-title', 'h1[title]']) || title;
       author = extractVisibleText(document, ['.up-name', '.username', '.up-detail-top a']);
@@ -183,14 +247,7 @@
       if (!mentions.includes(m[1])) mentions.push(m[1]);
     }
 
-    // Build stable per-video key so scrolling to next Douyin slide resets lyrics immediately
-    let videoKey = `${site}|${location.pathname}${location.search}`;
-    if (site === 'douyin') {
-      const modalId = new URLSearchParams(location.search).get('modal_id') || '';
-      const vidMatch = /\/video\/(\d+)/.exec(location.pathname);
-      const id = modalId || vidMatch?.[1] || '';
-      videoKey = `douyin|${id}|${desc.slice(0, 48)}|${author.slice(0, 20)}|${Math.round(video.duration || 0)}`;
-    } else if (site === 'youtube') {
+    if (site === 'youtube') {
       const vid = new URLSearchParams(location.search).get('v') || location.pathname;
       videoKey = `youtube|${vid}`;
     } else if (site === 'bilibili') {
@@ -218,29 +275,13 @@
     };
   }
 
-  let wasPlaying = false;
-  let lastSentKey = '';
-  let lastSentAt = 0;
+  let lastPayload = null;
+  let previousOverlay = null;
+  let overlayUntil = 0;
+  let poll = null;
 
-  function tick(force = false) {
-    if (!chrome?.runtime?.id) return;
-    const video = findActiveVideo();
-    if (!video) {
-      wasPlaying = false;
-      return;
-    }
-    const isPlaying = !video.paused && !video.ended && video.readyState >= 2;
-    // Only send while actively playing, OR send one immediate transition frame when user pauses!
-    if (!isPlaying && !wasPlaying && !force) return;
-    wasPlaying = isPlaying;
-
-    const now = Date.now();
-    const payload = extractContext(video);
-    const changed = payload.videoKey !== lastSentKey;
-    if (!force && !changed && now - lastSentAt < 220) return;
-    lastSentKey = payload.videoKey;
-    lastSentAt = now;
-
+  function send(payload) {
+    lastPayload = payload;
     try {
       chrome.runtime.sendMessage({ type: 'VIDEO_CONTEXT', payload }, () => {
         void chrome.runtime.lastError;
@@ -248,21 +289,44 @@
     } catch {}
   }
 
-  // Immediate event hooks (capture phase catches dynamically inserted <video> elements in Douyin/Bilibili SPAs!)
-  for (const ev of ['play', 'pause', 'seeked', 'loadedmetadata', 'ratechange']) {
-    document.addEventListener(ev, e => {
-      if (e.target && e.target.tagName === 'VIDEO') tick(true);
-    }, true);
+  function tick() {
+    if (!chrome?.runtime?.id) return;
+    const video = findActiveVideo();
+    if (!video) {
+      // A play event can fire midway through a swipe before either slide fits.
+      if ([...document.querySelectorAll('video')].some(v => !v.paused && !v.ended)) {
+        if (!poll) poll = setInterval(tick, 250);
+      } else {
+        clearInterval(poll);
+        poll = null;
+        if (document.hidden) lastPayload = null;
+        else if (lastPayload?.playing) send({ ...lastPayload, playing: false, ts: Date.now() });
+      }
+      return;
+    }
+    if (video.paused || video.ended) {
+      clearInterval(poll);
+      poll = null;
+      if (document.hidden) {
+        lastPayload = null;
+      } else if (lastPayload?.playing) {
+        send({ ...lastPayload, currentTime: video.currentTime || 0, playing: false, ts: Date.now() });
+      }
+      return;
+    }
+    if (!poll) poll = setInterval(tick, 250);
+    const payload = extractContext(video);
+    if (payload.videoKey !== lastPayload?.videoKey || !lastPayload.playing
+        || payload.ts - lastPayload.ts >= 220 || payload.muted !== lastPayload.muted
+        || payload.playbackRate !== lastPayload.playbackRate || payload.captionText !== lastPayload.captionText
+        || Math.abs(payload.currentTime - lastPayload.currentTime) > 1) send(payload);
   }
 
-  // SPA URL / Douyin vertical swipe detection (250ms for instant slide transition)
-  let lastHref = location.href;
-  setInterval(() => {
-    if (location.href !== lastHref) {
-      lastHref = location.href;
-      tick(true);
-    } else {
-      tick(false);
-    }
-  }, 250);
+  for (const ev of ['play', 'playing', 'pause', 'ended', 'seeked', 'loadedmetadata', 'volumechange', 'ratechange']) {
+    document.addEventListener(ev, e => {
+      if (e.target?.tagName === 'VIDEO') tick();
+    }, true);
+  }
+  document.addEventListener('visibilitychange', tick);
+  tick();
 })();

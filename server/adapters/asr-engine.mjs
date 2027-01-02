@@ -92,10 +92,10 @@ export async function searchSongByLyric(text, { artistHint = '', fetchImpl = glo
   const chars = normChars(cleaned);
   // Require enough syllables so we don't match random common phrases
   if (chars.length < 5) return null;
-  const query = [cleaned.slice(0, 36), String(artistHint || '').trim()].filter(Boolean).join(' ');
+  const full = cleaned.slice(0, 36);
   const hint = normChars(artistHint);
 
-  const searchNetease = async () => {
+  const searchNetease = async query => {
     try {
       const res = await fetchImpl('https://music.163.com/api/search/get', {
         method: 'POST',
@@ -106,7 +106,7 @@ export async function searchSongByLyric(text, { artistHint = '', fetchImpl = glo
           Cookie: 'appver=1.5.0.75771',
         },
         body: new URLSearchParams({ s: query, type: '1006', limit: '5', offset: '0' }).toString(),
-        signal: AbortSignal.timeout(3200),
+        signal: AbortSignal.timeout(2500),
       });
       if (!res.ok) return null;
       const data = await res.json();
@@ -125,7 +125,7 @@ export async function searchSongByLyric(text, { artistHint = '', fetchImpl = glo
     } catch { return null; }
   };
 
-  const searchQq = async () => {
+  const searchQq = async query => {
     try {
       const res = await fetchImpl('https://u.y.qq.com/cgi-bin/musicu.fcg', {
         method: 'POST',
@@ -138,11 +138,12 @@ export async function searchSongByLyric(text, { artistHint = '', fetchImpl = glo
             param: { grp: 1, num_per_page: 5, page_num: 1, query, search_type: 7 },
           },
         }),
-        signal: AbortSignal.timeout(3200),
+        signal: AbortSignal.timeout(2500),
       });
       if (!res.ok) return null;
       const data = await res.json();
-      const list = data?.req?.data?.body?.song?.list || [];
+      const body = data?.req?.data?.body;
+      const list = body?.song?.list?.length ? body.song.list : body?.lyric?.list || [];
       if (!list.length) return null;
       const chosen = (hint && list.find(s => normChars((s.singer || []).map(a => a.name).join('')).includes(hint))) || list[0];
       if (!chosen?.name) return null;
@@ -157,9 +158,17 @@ export async function searchSongByLyric(text, { artistHint = '', fetchImpl = glo
     } catch { return null; }
   };
 
-  const [ne, qq] = await Promise.all([searchNetease(), searchQq()]);
-  if (qq && ne) return qq.artistMatch && !ne.artistMatch ? qq : ne;
-  return ne || qq || null;
+  // Artist hints rank results without excluding a different singer in a medley.
+  const queries = [full];
+  if (chars.length >= 8) {
+    queries.push(chars.slice(2).slice(-9));
+    if (chars.length >= 10) queries.push(chars.slice(2, -2).slice(0, 9));
+  }
+  for (const query of new Set(queries)) {
+    const [ne, qq] = await Promise.all([searchNetease(query), searchQq(query)]);
+    if (ne || qq) return qq?.artistMatch && !ne?.artistMatch ? qq : ne || qq;
+  }
+  return null;
 }
 
 export function createAsrEngine({ asrDir = defaultAsrDir(), mockTranscribe } = {}) {

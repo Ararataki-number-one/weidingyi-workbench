@@ -6,12 +6,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../index.mjs';
 import { decodeSignature, encodeSignature, generateSignature } from '../adapters/shazam-fp.mjs';
-import { cleanAsrText, fuzzySnapToLrc } from '../adapters/asr-engine.mjs';
+import { cleanAsrText, fuzzySnapToLrc, searchSongByLyric } from '../adapters/asr-engine.mjs';
 import { alignRollingTextToLrc, extractSongFromBrowserContext, toPinyin } from '../adapters/pinyin-align.mjs';
-import { extractSongFromTitle, findLyricIndex, isVideoMedia, parseLrc } from '../adapters/video-lyrics.mjs';
+import { createVideoLyricsAdapter, extractSongFromTitle, findLyricIndex, isVideoMedia, parseLrc } from '../adapters/video-lyrics.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const plugin = readFileSync(new URL('../../integrations/nodelane-island/weidingyi_video_lyrics.lua', import.meta.url), 'utf8');
@@ -449,4 +450,454 @@ test('Browser companion extension syncs Douyin live concert via Pinyin lock, MV 
   assert.equal(manualState.mode, 'lyrics');
   assert.equal(manualState.track.title, '埋葬冬天');
   assert.equal(manualState.totalLines, 3);
+});
+
+const duet = '江苏卫视跨年演唱会周杰伦陈奕迅合唱《淘汰》《简单爱》 #周杰伦 #陈奕迅 #淘汰 #简单爱';
+const verse = ['我说了所有的谎', '你全都相信', '纸船飘过旧码头', '围巾挂在窗户边'];
+const second = ['想看你在我胸口睡着', '简单的我爱你', '山谷风吹过麦田', '屋顶开出蓝色花'];
+const timed = texts => texts.map((text, i) => ({ text, time: 2 + 3 * i }));
+const lyrics = texts => ({ source: 'qq', lines: timed(texts) });
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('Quoted titles, artist lists, music bars and hashtag hints survive generic page chrome', () => {
+  const extract = (desc, musicTitle = '', title = '抖音-记录美好生活') =>
+    extractSongFromBrowserContext({ site: 'douyin', title, desc, musicTitle });
+  assert.deepEqual(extract(duet).artists, ['周杰伦', '陈奕迅']);
+  assert.deepEqual(extract('【官方】【4K】【现场】周杰伦「晴天」【简单爱】').extraTitles, ['简单爱']);
+  assert.equal(extract('【4K】周杰伦【简单爱】').artist, '周杰伦');
+  assert.equal(extract('【现场】【官方】', '♫ 简单爱 - 周杰伦').title, '简单爱');
+  assert.equal(extract('', '♫ @用户创作的原声'), null);
+  assert.equal(extract('', '原声', '抖音精选电脑版 - 抖音旗下优质视频平台'), null);
+  assert.equal(extract('#周杰伦 #简单爱').confidence, 'low');
+  assert.equal(extract('#周杰伦 #简单爱').title, '简单爱');
+  assert.equal(extract('', '', '【4K】【官方】【现场】'), null);
+});
+
+test('Noisy prefix lyric search retries the seven-character suffix on NetEase and QQ', async () => {
+  const queries = [];
+  const hit = await searchSongByLyric('先把你在我胸口睡着', {
+    artistHint: '陈奕迅',
+    fetchImpl: async (url, { body }) => {
+      if (url.includes('163.com')) {
+        const form = new URLSearchParams(body);
+        assert.equal(form.get('type'), '1006');
+        queries.push(form.get('s'));
+        return Response.json({ result: { songs: [] } });
+      }
+      const { query, search_type } = JSON.parse(body).req.param;
+      assert.equal(search_type, 7);
+      queries.push(query);
+      const list = query === '你在我胸口睡着' ? [{ mid: 'jay', name: '简单爱', singer: [{ name: '周杰伦' }] }] : [];
+      return Response.json({ req: { data: { body: { song: { list } } } } });
+    },
+  });
+  assert.deepEqual(queries, ['先把你在我胸口睡着', '先把你在我胸口睡着', '你在我胸口睡着', '你在我胸口睡着']);
+  assert.deepEqual([hit.title, hit.artist], ['简单爱', '周杰伦']);
+});
+
+test('Provider race filters credits, retries title alone and ranks exact artist above covers', async t => {
+  const credits = '[00:00]简单爱 - 周杰伦\n[00:01]作词：甲\n[00:02]作曲 : 乙\n[00:03]编曲：丙';
+  assert.deepEqual(parseLrc(credits), []);
+  const lrc = second.map((text, i) => `[00:0${i}]${text}`).join('\n');
+  const queries = [];
+  const fetchImpl = async (url, { body }) => {
+    if (url.includes('163.com/api/search')) {
+      const s = new URLSearchParams(body).get('s');
+      queries.push('ne ' + s);
+      const artists = [{ name: '周杰伦' }];
+      return Response.json({ result: { songs: [
+        { id: 1, name: '简单爱', artists }, { id: 2, name: '无关歌曲', artists },
+        { id: 3, name: '简单爱', artists: [{ name: '翻唱者' }] },
+      ] } });
+    }
+    if (url.includes('163.com/api/song')) {
+      return Response.json({ lrc: { lyric: url.includes('id=1') ? credits : lrc } });
+    }
+    if (url.includes('musicu.fcg')) {
+      const q = JSON.parse(body).req.param.query;
+      queries.push('qq ' + q);
+      const list = [{ mid: q.includes(' ') ? 'short' : 'full', name: '简单爱', singer: [{ name: '周杰伦' }] }];
+      return Response.json({ req: { data: { body: { song: { list } } } } });
+    }
+    if (url.includes('c.y.qq.com')) return Response.json({ lyric: url.includes('short') ? lrc.split('\n').slice(0, 3).join('\n') : lrc });
+    throw new Error('Unexpected provider');
+  };
+  const hub = createVideoLyricsAdapter({ fetchImpl, mockAudioWorker: { close() {} } });
+  t.after(() => hub.close());
+  const s = await hub.ingestBrowserContext({ site: 'douyin', desc: '《简单爱》 #周杰伦', playing: false });
+  assert.deepEqual(queries, ['ne 简单爱 周杰伦', 'qq 简单爱 周杰伦', 'ne 简单爱', 'qq 简单爱']);
+  assert.deepEqual([s.track.source, s.track.artist, s.totalLines], ['qq', '周杰伦', 4]);
+});
+
+// Drive production callbacks at 500 ms cadence with a virtual wall clock.
+// No network, sound device, installed model or real-time sleeps required.
+function rollingFixture(t, overrides = {}) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
+  let callback;
+  const f = { starts: 0, stops: 0, text: '', decodes: [], searches: [], prints: [] };
+  const hub = createVideoLyricsAdapter({
+    mockAudioWorker: {
+      async startStream(ms, cb) { assert.equal(ms, 500); f.starts++; callback = cb; },
+      async stopStream() { f.stops++; },
+      close() {},
+    },
+    mockTranscribe: async samples => { f.decodes.push(samples); return f.text; },
+    mockLyricSearch: async () => { f.searches.push(Date.now()); return null; },
+    mockRecognize: async () => { f.prints.push(Date.now()); return { matched: false }; },
+    mockFetchLyrics: async title => lyrics(title === '简单爱' ? second : verse),
+    ...overrides,
+  });
+  t.after(() => hub.close());
+  f.start = (desc = '现场《淘汰》', videoKey = 'a', playing = true) => {
+    f.ctx = { videoKey, site: 'douyin', playing, desc, currentTime: 0 };
+    return hub.ingestBrowserContext(f.ctx);
+  };
+  f.feed = async (count, text, value = 1, rms = 0.1) => {
+    f.text = text;
+    const pcmBase64 = Buffer.alloc(16000, value).toString('base64');
+    for (let i = 0; i < count; i++) {
+      t.mock.timers.tick(500);
+      f.ctx.currentTime += 0.5;
+      await hub.ingestBrowserContext(f.ctx);
+      callback({ ok: true, startedAt: Date.now() - 500, endedAt: Date.now(), rms, pcmBase64 });
+      await flush();
+    }
+    return hub.getState();
+  };
+  f.hub = hub;
+  return f;
+}
+
+test('Duet tries both artists and switches 淘汰 to 简单爱 in the same video', async t => {
+  const calls = [];
+  const f = rollingFixture(t, { mockFetchLyrics: async (title, artist) => {
+    calls.push([title, artist]);
+    if (title === '淘汰' && artist !== '陈奕迅') return { lines: timed(['词：甲', '曲：乙', '编曲：丙']) };
+    return lyrics(title === '淘汰' ? verse : second);
+  } });
+  await f.start(duet);
+  assert.ok(calls.some(([a, b]) => a === '淘汰' && b === '陈奕迅'));
+  const a = await f.feed(2, verse[0]);
+  assert.deepEqual([a.track.title, a.track.artist, a.anchored], ['淘汰', '陈奕迅', true]);
+  const b = await f.feed(2, second[0]);
+  assert.deepEqual([b.track.title, b.track.artist, b.anchored], ['简单爱', '周杰伦', true]);
+  assert.equal(f.starts, 1);
+});
+
+test('After 4.5 seconds stale, a strong current-song near match loses to a better medley hit', async t => {
+  const similar = ['想看你在我胸口睡着', '橘色的海岸线', ...verse.slice(2)];
+  const other = ['想看你在我胸口睡觉', ...second.slice(1)];
+  const partial = alignRollingTextToLrc(other[0], timed(similar));
+  assert.ok(partial.score >= 0.72 && partial.score < 1);
+  const f = rollingFixture(t, { mockFetchLyrics: async title => lyrics(title === '淘汰' ? similar : other) });
+  await f.start(duet);
+  await f.feed(2, similar[1]);
+  await f.feed(8, '');
+  assert.equal((await f.feed(2, other[0])).track.title, '简单爱');
+});
+
+test('Partial lines, completed lines and multi-line windows account for decode time once', async t => {
+  const f = rollingFixture(t);
+  await f.start();
+  const mid = await f.feed(2, '我说了所');
+  assert.ok(mid.positionSec > 3.6 && mid.positionSec < 3.9);
+  assert.equal(mid.currentLine, verse[0]);
+  const end = await f.feed(2, verse[0]);
+  assert.equal(end.positionSec, 4.85);
+  t.mock.timers.tick(200);
+  const next = await f.hub.getState();
+  assert.equal(next.positionSec, 5.05);
+  assert.equal(next.currentLine, verse[1]);
+  const overlap = await f.feed(2, verse[0] + '你全');
+  assert.equal(overlap.currentLine, verse[1]);
+  assert.ok(overlap.positionSec >= 5.4 && overlap.positionSec < 5.6);
+  const suffix = alignRollingTextToLrc('有的谎', timed(verse), 0);
+  assert.equal(suffix.completion, 1);
+  assert.equal(f.decodes.at(-1).length, 41600);
+});
+
+test('WASAPI captures during fetch, trims old audio across warm swipes and stops after 10s paused', async t => {
+  const pending = Promise.withResolvers();
+  const f = rollingFixture(t, { mockFetchLyrics: async title => title === '淘汰' ? pending.promise : lyrics(second) });
+  const loading = f.start();
+  assert.equal(f.starts, 1);
+  await f.feed(7, verse[0]);
+  assert.equal(f.decodes.length, 0);
+  pending.resolve(lyrics(verse));
+  await loading;
+  await flush();
+  assert.equal(f.decodes[0].length, 51200);
+  assert.equal((await f.hub.getState()).anchored, true);
+  await f.start('现场《简单爱》', 'b');
+  await f.feed(2, second[0], 2);
+  assert.equal(f.starts, 1);
+  assert.equal(f.stops, 0);
+  assert.equal(f.decodes.at(-1).length, 16000);
+  assert.ok(f.decodes.at(-1).every(n => n === 514));
+  await f.start('现场《简单爱》', 'b', false);
+  t.mock.timers.tick(9999);
+  assert.equal(f.stops, 0);
+  t.mock.timers.tick(1);
+  assert.equal(f.stops, 1);
+});
+
+test('A final line expires in silence and an unlisted song is verified, pooled and reversible', async t => {
+  const f = rollingFixture(t, { mockLyricSearch: async () => ({ title: '简单爱', artist: '周杰伦' }) });
+  await f.start();
+  const last = await f.feed(2, verse.at(-1));
+  assert.equal(last.currentLine, verse.at(-1));
+  const expired = await f.feed(8, '', 0, 0);
+  assert.equal(expired.anchored, false);
+  assert.equal(expired.currentLine, '');
+  const found = await f.feed(14, '先把你在我胸口睡着');
+  assert.equal(found.track.title, '简单爱');
+  assert.equal(found.anchored, true);
+  assert.ok(f.prints.length);
+  assert.equal((await f.feed(2, verse[1])).track.title, '淘汰');
+});
+
+test('Strong unmatched vocals trigger rediscovery after 8s and unverifiable hits stay hidden', async t => {
+  let attempts = 0;
+  const f = rollingFixture(t, {
+    mockLyricSearch: async () => ({ title: ++attempts === 1 ? '错误候选' : '简单爱' }),
+    mockRecognize: async () => ({ matched: true, title: '错误候选', offsetSec: 2 }),
+  });
+  await f.start();
+  const initial = await f.feed(16, second[0]);
+  assert.equal(initial.anchored, false);
+  assert.equal(attempts, 0);
+  const rejected = await f.feed(1, second[0]);
+  assert.equal(attempts, 1);
+  assert.equal(rejected.track.title, '淘汰');
+  assert.equal(rejected.currentLine, '');
+  const locked = await f.feed(5, second[0]);
+  assert.equal(locked.track.title, '简单爱');
+  assert.equal(locked.anchored, true);
+});
+
+test('Unsuccessful hashtags do not restart discovery and short garble never reaches the Island', async t => {
+  let lookups = 0;
+  const f = rollingFixture(t, { mockFetchLyrics: async () => { lookups++; return null; } });
+  const initial = await f.start('#周杰伦 #无关标签');
+  assert.equal(initial.syncStrategy, 'rolling-discover');
+  const state = await f.feed(46, '回滴血曾与');
+  assert.equal(state.mode, 'listening');
+  assert.equal(state.currentLine, '');
+  assert.equal(lookups, 2);
+  assert.deepEqual(f.prints, [103000, 108500]);
+  assert.deepEqual(f.searches, Array.from({ length: 8 }, (_, i) => 101500 + i * 2500));
+  assert.equal((await f.feed(1, '这是一段正常的讲话')).mode, 'asr');
+});
+
+test('Discovery waits for fluent speech after a miss and still identifies singing after an intro', async t => {
+  const f = rollingFixture(t, { mockLyricSearch: async raw => raw === second[0] ? { title: '简单爱' } : null });
+  await f.start('');
+  assert.equal((await f.feed(3, '大家好欢迎来到这里')).mode, 'listening');
+  assert.equal((await f.feed(1, '今天我们来看这个视频')).mode, 'asr');
+  await f.feed(12, '');
+  const found = await f.feed(1, second[0]);
+  assert.equal(found.mode, 'lyrics');
+  assert.equal(found.track.title, '简单爱');
+  assert.equal(found.anchored, true);
+});
+
+test('A delayed discovery cannot overwrite another video or reuse its audio', async t => {
+  const pending = Promise.withResolvers();
+  const f = rollingFixture(t, { mockLyricSearch: () => pending.promise });
+  await f.start('');
+  await f.feed(3, second[0]);
+  await f.start('演唱会《淘汰》', 'b');
+  pending.resolve({ title: '简单爱' });
+  await flush();
+  const s = await f.hub.getState();
+  assert.equal(s.track.title, '淘汰');
+  assert.equal(s.anchored, false);
+  assert.equal(f.starts, 1);
+});
+
+test('Douyin feed uses source and slide ID before hydration, rejects adjacent text and sends pause once', () => {
+  const events = {}, sent = [];
+  let poll, clock = 10000;
+  const rect = (top, bottom) => ({ top, bottom, left: 20, right: 420, width: 400, height: bottom - top });
+  const text = (innerText, top, bottom) => ({ innerText, getBoundingClientRect: () => rect(top, bottom) });
+  const current = text('《淘汰》', 550, 600);
+  const nodes = [text('《上一条》', -100, 15), text('《下一条》', 790, 860), current];
+  let id = '';
+  const card = {
+    matches: () => true,
+    getAttribute: k => k === 'data-e2e-vid' ? id : '',
+    getBoundingClientRect: () => rect(0, 800),
+    querySelectorAll: s => s === '[data-e2e="video-desc"]' ? nodes : [],
+  };
+  const video = {
+    tagName: 'VIDEO', readyState: 4, paused: false, ended: false, currentTime: 1,
+    duration: 60, currentSrc: 'https://cdn.invalid/path/a?token=1', volume: 1,
+    getAttribute: () => '', parentElement: card, getBoundingClientRect: () => rect(10, 790),
+  };
+  const previous = { ...video, getBoundingClientRect: () => rect(-250, 550), currentSrc: 'old' };
+  const document = {
+    title: '《旧标题》', hidden: false, body: {},
+    querySelectorAll: () => [previous, video],
+    addEventListener: (name, cb) => { events[name] = () => cb({ target: video }); },
+    createTreeWalker: () => ({ nextNode: () => null }),
+  };
+  runInNewContext(readFileSync(join(root, 'integrations/browser-extension/content.js'), 'utf8'), {
+    document, window: { innerHeight: 800, innerWidth: 1200 }, NodeFilter: { SHOW_ELEMENT: 1 },
+    location: new URL('https://www.douyin.com/?recommend=1'), URLSearchParams,
+    chrome: { runtime: { id: 'ext', sendMessage: msg => sent.push(msg.payload) } },
+    Date: { now: () => clock }, setInterval: fn => (poll = fn), clearInterval: () => { poll = null; },
+  });
+  assert.equal(sent[0].desc, '《淘汰》');
+  assert.equal(sent[0].title, '');
+  video.currentSrc = 'https://cdn.invalid/path/b?token=2';
+  events.loadedmetadata();
+  assert.notEqual(sent[1].videoKey, sent[0].videoKey);
+  assert.equal(sent[1].desc, '');
+  current.innerText = '《简单爱》';
+  video.currentSrc = 'https://cdn.invalid/path/b?token=3';
+  clock += 300;
+  poll();
+  assert.equal(sent[2].videoKey, sent[1].videoKey);
+  assert.equal(sent[2].desc, '《简单爱》');
+  id = 'new-slide';
+  events.play();
+  assert.notEqual(sent[3].videoKey, sent[2].videoKey);
+  video.paused = true;
+  events.pause();
+  events.pause();
+  events.seeked();
+  assert.equal(sent.length, 5);
+  assert.equal(sent[4].playing, false);
+  assert.equal(poll, null);
+  video.paused = false;
+  events.play();
+  assert.equal(sent[5].playing, true);
+  document.hidden = video.paused = true;
+  events.pause();
+  assert.equal(sent.length, 6);
+  assert.equal(poll, null);
+});
+
+test('Extension relay ignores a delayed pause or background heartbeat from a previous tab', async () => {
+  let relay;
+  const posted = [];
+  runInNewContext(readFileSync(join(root, 'integrations/browser-extension/background.js'), 'utf8'), {
+    AbortController, setTimeout, clearTimeout,
+    chrome: { runtime: { onMessage: { addListener: cb => { relay = cb; } } } },
+    fetch: async (_, opts) => { posted.push(JSON.parse(opts.body)); return Response.json({}); },
+  });
+  const send = (id, active, playing) => new Promise(resolve => relay({
+    type: 'VIDEO_CONTEXT', payload: { videoKey: String(id), playing },
+  }, { tab: { id, active } }, resolve));
+  await send(1, true, true);
+  await send(2, true, true);
+  await send(1, false, false);
+  await send(1, false, true);
+  await send(2, true, false);
+  assert.deepEqual(posted.map(p => p.videoKey), ['1', '2', '2']);
+});
+
+test('A manual fingerprint already in flight cannot overwrite a new browser video', async t => {
+  const pending = Promise.withResolvers();
+  const hub = createVideoLyricsAdapter({
+    mockAudioWorker: {
+      async capture() { return { ok: true, rms: 0.2, pcmBase64: 'AAAAAA==' }; },
+      close() {},
+    },
+    mockRecognize: () => pending.promise,
+    mockFetchLyrics: async () => lyrics(verse),
+  });
+  t.after(() => hub.close());
+  const request = hub.recognizeNow({ manual: true });
+  await flush();
+  await hub.ingestBrowserContext({ site: 'youtube', videoKey: 'new', captionText: '新的字幕' });
+  pending.resolve({ matched: true, title: '上一条', offsetSec: 2 });
+  const result = await request;
+  assert.equal(result.caption, '新的字幕');
+  assert.equal(result.track, null);
+  assert.equal(result.mode, 'captions');
+});
+
+test('Hydrated clip preserves samples, a repeated tail does not rewind, and a closed tab expires', async t => {
+  const f = rollingFixture(t);
+  await f.start('');
+  await f.feed(1, verse[0]);
+  f.ctx.desc = '《淘汰》';
+  f.ctx.duration = 85;
+  await f.hub.ingestBrowserContext(f.ctx);
+  const s = await f.feed(1, verse[0]);
+  assert.equal(s.anchored, true);
+  assert.equal(f.starts, 1);
+  assert.equal(f.decodes[0].length, 16000);
+  const repeated = await f.feed(2, verse[0]);
+  assert.equal(repeated.currentLine, verse[1]);
+  t.mock.timers.tick(10_000);
+  assert.equal(f.stops, 1);
+  assert.equal((await f.hub.getState()).mode, 'idle');
+});
+
+test('A completed phrase near the end of a 2.6s window advances exactly once during decode', async t => {
+  // 24 matching tokens plus one trailing syllable gives an end ratio of 0.96.
+  const phrase = '甲乙丙丁戊己庚辛'.repeat(3);
+  const f = rollingFixture(t, {
+    mockFetchLyrics: async () => lyrics([phrase, ...verse.slice(1)]),
+    mockTranscribe: async () => {
+      if (f.text.endsWith('你')) t.mock.timers.tick(180);
+      return f.text;
+    },
+  });
+  await f.start();
+  await f.feed(4, phrase.slice(0, 8));
+  const s = await f.feed(2, phrase + '你');
+  assert.equal(s.positionSec, 5.13); // 2 + 0.95 * 3 + 0.04 * 2.6 + 0.18
+  assert.equal(s.currentLine, verse[1]);
+});
+
+test('A full exact LRC can win while the other provider is still pending', async t => {
+  const slow = Promise.withResolvers();
+  const lrc = Array.from({ length: 40 }, (_, i) => `[00:${String(i).padStart(2, '0')}]测试行${i}`).join('\n');
+  const hub = createVideoLyricsAdapter({
+    mockAudioWorker: { close() {} },
+    fetchImpl: async url => {
+      if (url.includes('163.com')) return slow.promise;
+      if (url.includes('musicu.fcg')) {
+        const list = [{ mid: 'one', name: '简单爱', singer: [{ name: '周杰伦' }] }];
+        return Response.json({ req: { data: { body: { song: { list } } } } });
+      }
+      return Response.json({ lyric: lrc });
+    },
+  });
+  t.after(() => { slow.resolve(Response.json({})); hub.close(); });
+  const result = await Promise.race([
+    hub.ingestBrowserContext({ desc: '《简单爱》 #周杰伦', playing: false }),
+    flush().then(() => null),
+  ]);
+  assert.equal(result?.totalLines, 40);
+  assert.equal(result.track.source, 'qq');
+});
+
+test('Windows JSON fallback uses IPv4 with or without a proxy and never escapes injected fetch', async () => {
+  // Isolate the Windows transport with fake OS bindings even on Linux CI.
+  const source = readFileSync(join(root, 'server/adapters/video-lyrics.mjs'), 'utf8');
+  const transport = source.slice(source.indexOf('async function fetchJsonWithFallback'), source.indexOf('const norm ='));
+  const calls = [];
+  let proxy = '';
+  const request = runInNewContext(transport + '\nfetchJsonWithFallback', {
+    AbortSignal, join, process: { env: {} }, windows: true,
+    fetch: async () => { throw new Error('timeout'); },
+    getWindowsProxy: async () => proxy,
+    execFileAsync: async (file, args) => { calls.push({ file, args }); return { stdout: '{"ok":true}' }; },
+  });
+  const url = 'https://example.invalid/musicu.fcg';
+  const options = { method: 'POST', body: '{"test":1}', headers: { Accept: 'application/json' } };
+  assert.equal(await request(url, options, async () => { throw new Error('mock failure'); }), null);
+  assert.equal(calls.length, 0);
+  assert.equal((await request(url, options)).ok, true);
+  assert.match(calls[0].file, /curl\.exe$/);
+  assert.ok(calls[0].args.includes('-4'));
+  assert.ok(calls[0].args.includes(options.body));
+  assert.ok(!calls[0].args.includes('--proxy'));
+  proxy = 'http://localhost:1234';
+  await request(url, options);
+  assert.equal(calls[1].args[calls[1].args.indexOf('--proxy') + 1], proxy);
 });

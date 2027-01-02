@@ -4,7 +4,7 @@
 //     - Native CC / <track> captions (< 0.15s)
 //     - Instant official LRC lookup from page title/desc/music metadata (< 0.3s)
 //       * Studio MV / full song -> exact video.currentTime clock sync (50ms precision)
-//       * Live concerts / piano covers / short clips -> 0.8s-stepped 4.0s continuous WASAPI rolling buffer
+//       * Live concerts / piano covers / short clips -> 500ms chunks in a continuous WASAPI rolling buffer
 //         + offline SenseVoiceSmall + zero-dep Chinese Pinyin phonetic alignment -> ONLY spotless official LRC lines!
 //  2) Windows WASAPI Loopback -> Shazam acoustic fingerprint (SongRec GPL-3.0) -> Multi-source LRC
 //  3) Local SenseVoiceSmall speech ASR + Windows 11 Live Captions UIA fallback
@@ -72,7 +72,7 @@ export function parseLrc(lrcText, transText = '') {
       }
       if (!times.length) continue;
       const text = rest.replace(/<\d+:\d+\.\d+>/g, '').replace(/\s+/g, ' ').trim();
-      if (!text) continue;
+      if (!text || isCreditLine(text)) continue;
       for (const time of times) out.push({ time: Number(time.toFixed(3)), text });
     }
     return out.sort((a, b) => a.time - b.time);
@@ -259,13 +259,13 @@ async function getWindowsProxy() {
 
 async function fetchJsonWithFallback(url, options = {}, fetchImpl = globalThis.fetch) {
   try {
-    const res = await fetchImpl(url, { ...options, signal: AbortSignal.timeout(options.timeoutMs || 6500) });
+    const res = await fetchImpl(url, { ...options, signal: AbortSignal.timeout(options.timeoutMs || 2500) });
     if (res.ok) return await res.json();
   } catch {}
   if (fetchImpl !== globalThis.fetch || !windows) return null;
   const proxy = await getWindowsProxy();
-  if (!proxy) return null;
-  const args = ['-fsSL', '--max-time', '8', '--proxy', proxy];
+  const args = ['-4', '-fsSL', '--max-time', '2.5'];
+  if (proxy) args.push('--proxy', proxy);
   if (options.method === 'POST') args.push('-X', 'POST');
   for (const [k, v] of Object.entries(options.headers || {})) args.push('-H', `${k}: ${v}`);
   if (options.body) args.push('--data-raw', String(options.body));
@@ -273,7 +273,7 @@ async function fetchJsonWithFallback(url, options = {}, fetchImpl = globalThis.f
   try {
     const { stdout } = await execFileAsync(
       join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'curl.exe'),
-      args, { windowsHide: true, timeout: 10_000, maxBuffer: 2 * 1024 * 1024 },
+      args, { windowsHide: true, timeout: 3000, maxBuffer: 2 * 1024 * 1024 },
     );
     return JSON.parse(stdout);
   } catch { return null; }
@@ -281,128 +281,80 @@ async function fetchJsonWithFallback(url, options = {}, fetchImpl = globalThis.f
 
 const norm = s => String(s || '').toLowerCase().replace(/[\s()[\]【】《》'"·\-_/]+/g, '');
 
-async function fetchNeteaseLrc(cleanTitle, cleanArtist, query, fetchImpl) {
-  try {
-    const search = await fetchJsonWithFallback('https://music.163.com/api/search/get', {
-      method: 'POST',
-      timeoutMs: 3200,
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Referer: 'https://music.163.com/',
-        'User-Agent': 'Mozilla/5.0',
-        Cookie: 'appver=1.5.0.75771',
+function validLyrics(lines) {
+  return lines?.length >= 4 && lines.at(-1).time > lines[0].time;
+}
+
+function betterLyrics(a, b) {
+  if (!a || !b) return a || b;
+  return b.score > a.score || (b.score === a.score && b.lines.length > a.lines.length) ? b : a;
+}
+
+async function fetchProviderLrc(source, title, artist, fetchImpl, hints) {
+  const qq = source === 'qq';
+  const query = [title, artist].filter(Boolean).join(' ');
+  const headers = { Referer: qq ? 'https://y.qq.com/' : 'https://music.163.com/', 'User-Agent': 'Mozilla/5.0' };
+  const search = await fetchJsonWithFallback(qq ? 'https://u.y.qq.com/cgi-bin/musicu.fcg' : 'https://music.163.com/api/search/get', {
+    method: 'POST',
+    headers: qq ? { ...headers, 'Content-Type': 'application/json' }
+      : { ...headers, 'Content-Type': 'application/x-www-form-urlencoded', Cookie: 'appver=1.5.0.75771' },
+    body: qq ? JSON.stringify({
+      comm: { ct: '19', cv: '1859', uin: '0' },
+      req: {
+        method: 'DoSearchForQQMusicDesktop', module: 'music.search.SearchCgiService',
+        param: { grp: 1, num_per_page: 6, page_num: 1, query, search_type: 0 },
       },
-      body: new URLSearchParams({ s: query, type: '1', limit: '6', offset: '0' }).toString(),
-    }, fetchImpl);
-    const songs = Array.isArray(search?.result?.songs) ? search.result.songs : [];
-    const targetT = norm(cleanTitle), targetA = norm(cleanArtist);
-    const ranked = songs
-      .map(song => {
-        const sT = norm(song.name);
-        const sA = norm((song.artists || []).map(a => a.name).join(''));
-        let score = 0;
-        if (sT === targetT) score += 6;
-        else if (sT.includes(targetT) || targetT.includes(sT)) score += 3;
-        if (targetA && (sA.includes(targetA) || targetA.includes(sA))) score += 5;
-        if (/beat|伴奏|纯音乐|instrumental|karaoke|dj版/i.test(song.name || '')) score -= 5;
-        return { song, score };
-      })
-      .sort((a, b) => b.score - a.score);
-    for (const { song, score } of ranked.slice(0, 3)) {
-      if (score < 2) continue;
-      const lr = await fetchJsonWithFallback(
-        `https://music.163.com/api/song/lyric?id=${song.id}&lv=-1&kv=-1&tv=-1`,
-        { timeoutMs: 2800, headers: { Referer: 'https://music.163.com/', 'User-Agent': 'Mozilla/5.0' } },
-        fetchImpl,
-      );
-      const lines = parseLrc(lr?.lrc?.lyric || '', lr?.tlyric?.lyric || '');
-      if (lines.length >= 2) return { source: 'netease', lines, score };
-    }
-  } catch {}
-  return null;
-}
-
-async function fetchQqLrc(cleanTitle, cleanArtist, query, fetchImpl) {
-  try {
-    const qqSearch = await fetchJsonWithFallback('https://u.y.qq.com/cgi-bin/musicu.fcg', {
-      method: 'POST',
-      timeoutMs: 3200,
-      headers: { 'Content-Type': 'application/json', Referer: 'https://y.qq.com/', 'User-Agent': 'Mozilla/5.0' },
-      body: JSON.stringify({
-        comm: { ct: '19', cv: '1859', uin: '0' },
-        req: {
-          method: 'DoSearchForQQMusicDesktop',
-          module: 'music.search.SearchCgiService',
-          param: { grp: 1, num_per_page: 6, page_num: 1, query, search_type: 0 },
-        },
-      }),
-    }, fetchImpl);
-    const list = qqSearch?.req?.data?.body?.song?.list || [];
-    const targetT = norm(cleanTitle), targetA = norm(cleanArtist);
-    const ranked = list
-      .map(item => {
-        const sT = norm(item.name || item.title);
-        const sA = norm((item.singer || []).map(a => a.name).join(''));
-        let score = 0;
-        if (sT === targetT) score += 6;
-        else if (sT.includes(targetT) || targetT.includes(sT)) score += 3;
-        if (targetA && (sA.includes(targetA) || targetA.includes(sA))) score += 5;
-        if (/beat|伴奏|纯音乐|instrumental|karaoke/i.test(item.name || '')) score -= 5;
-        return { item, score };
-      })
-      .sort((a, b) => b.score - a.score);
-    for (const { item, score } of ranked.slice(0, 3)) {
-      const mid = item?.mid || item?.songmid;
-      if (!mid || score < 2) continue;
-      const lr = await fetchJsonWithFallback(
-        `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(mid)}&format=json&nobase64=1`,
-        { timeoutMs: 2800, headers: { Referer: 'https://y.qq.com/', 'User-Agent': 'Mozilla/5.0' } },
-        fetchImpl,
-      );
-      const lines = parseLrc(lr?.lyric || '', lr?.trans || '');
-      if (lines.length >= 2) return { source: 'qq', lines, score };
-    }
-  } catch {}
-  return null;
-}
-
-async function fetchSyncedLyrics(title, artist, { fetchImpl = globalThis.fetch } = {}) {
-  const cleanTitle = String(title || '').trim();
-  const cleanArtist = String(artist || '').trim();
-  if (!cleanTitle) return { source: '', lines: [] };
-  const query = [cleanTitle, cleanArtist].filter(Boolean).join(' ');
-
-  // 1. Race NetEase + modern QQ Music musicu.fcg IN PARALLEL (~180ms, covers 99%+ of Mandopop including Jay Chou!)
-  const [ne, qq] = await Promise.all([
-    fetchNeteaseLrc(cleanTitle, cleanArtist, query, fetchImpl),
-    fetchQqLrc(cleanTitle, cleanArtist, query, fetchImpl),
-  ]);
-  if (ne && qq) {
-    // Pick the exact artist+title match (crucial when NetEase only has covers for Tencent-exclusive artists like 周杰伦)
-    const winner = qq.score > ne.score ? qq : ne;
-    return { source: winner.source, lines: winner.lines };
+    }) : new URLSearchParams({ s: query, type: '1', limit: '6', offset: '0' }).toString(),
+  }, fetchImpl);
+  const songs = qq ? search?.req?.data?.body?.song?.list : search?.result?.songs;
+  if (!Array.isArray(songs)) return null;
+  const ranked = [];
+  for (const song of songs) {
+    const id = qq ? song.mid || song.songmid : song.id;
+    const name = song.name || song.title || '';
+    if (!id || /伴奏|纯音乐|instrumental|karaoke|dj版|\bbeat\b/i.test(name)) continue;
+    const exact = norm(name) === norm(title);
+    if (!exact && norm(name.replace(/\s*[(（【].*$/, '')) !== norm(title)) continue;
+    const artists = (song.singer || song.artists || []).map(a => a.name).filter(Boolean);
+    const matched = artists.some(a => hints.some(hint => norm(a) === norm(hint)));
+    const score = (exact ? 6 : 3) + (matched ? 5 : 0) - (/翻唱|cover|remix/i.test(name) ? 2 : 0);
+    ranked.push({ id, score, artist: artists.join(' / ') });
   }
-  if (ne) return { source: ne.source, lines: ne.lines };
-  if (qq) return { source: qq.source, lines: qq.lines };
+  ranked.sort((a, b) => b.score - a.score);
+  for (const item of ranked.slice(0, 3)) {
+    const id = encodeURIComponent(item.id);
+    const url = qq
+      ? `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${id}&format=json&nobase64=1`
+      : `https://music.163.com/api/song/lyric?id=${id}&lv=-1&kv=-1&tv=-1`;
+    const lr = await fetchJsonWithFallback(url, { headers }, fetchImpl);
+    const lines = qq ? parseLrc(lr?.lyric, lr?.trans) : parseLrc(lr?.lrc?.lyric, lr?.tlyric?.lyric);
+    if (validLyrics(lines)) return { source, lines, score: item.score, artist: item.artist };
+  }
+  return null;
+}
 
-  // 2. LRCLIB global fallback (English / Japanese / indie tracks)
-  try {
-    const params = new URLSearchParams({ track_name: cleanTitle });
-    if (cleanArtist) params.set('artist_name', cleanArtist);
-    const list = await fetchJsonWithFallback(`https://lrclib.net/api/search?${params}`, {
-      timeoutMs: 3500,
-      headers: { 'User-Agent': 'Undef/0.5.6' },
-    }, fetchImpl);
-    if (Array.isArray(list)) {
-      const hit = list.find(item => typeof item?.syncedLyrics === 'string' && item.syncedLyrics.includes('['));
-      if (hit) {
-        const lines = parseLrc(hit.syncedLyrics);
-        if (lines.length >= 2) return { source: 'lrclib', lines };
-      }
+async function fetchSyncedLyrics(title, artist, fetchImpl, hints) {
+  const providers = ['netease', 'qq'].map(source =>
+    fetchProviderLrc(source, title, artist, fetchImpl, hints).catch(() => null));
+  const first = await Promise.race(providers);
+  if (first?.score === 11 && first.lines.length >= 20) return first;
+  return betterLyrics(...await Promise.all(providers));
+}
+
+async function fetchLrclib(title, artist, fetchImpl) {
+  const params = new URLSearchParams({ track_name: title });
+  if (artist) params.set('artist_name', artist);
+  const list = await fetchJsonWithFallback(`https://lrclib.net/api/search?${params}`, {
+    headers: { 'User-Agent': 'Undef/0.5.6' },
+  }, fetchImpl);
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      if (item.trackName && norm(item.trackName) !== norm(title)) continue;
+      const lines = parseLrc(item.syncedLyrics);
+      if (validLyrics(lines)) return { source: 'lrclib', artist: item.artistName || artist, lines };
     }
-  } catch {}
-
-  return { source: '', lines: [] };
+  }
+  return null;
 }
 
 export function createVideoLyricsAdapter({
@@ -417,7 +369,7 @@ export function createVideoLyricsAdapter({
 } = {}) {
   const worker = mockAudioWorker || createAudioWorker();
   const recognizeFn = mockRecognize || ((samples, opts) => recognizeSamples(samples, { fetchImpl, ...opts }));
-  const lyricsFn = mockFetchLyrics || ((t, a) => fetchSyncedLyrics(t, a, { fetchImpl }));
+  const lyricsFn = mockFetchLyrics || ((t, a, hints) => fetchSyncedLyrics(t, a, fetchImpl, hints));
   const asr = createAsrEngine({ asrDir, mockTranscribe });
   const lyricSearchFn = mockLyricSearch || ((text, opts) => searchSongByLyric(text, { fetchImpl, ...opts }));
   const lyricsCache = new Map();
@@ -431,10 +383,13 @@ export function createVideoLyricsAdapter({
   let lines = [];
   let songPool = []; // [{ title, artist, source, lines }] for medleys (《淘汰》《简单爱》) or hashtag candidates
   let discoverArtistHint = '';
-  let discoverAttempts = 0;
-  let discoverLastSearchMs = 0;
-  let discoverShazamCount = 0;
-  let discoverLastShazamMs = 0;
+  let discovery = newDiscovery();
+  let unanchoredSince = 0;
+  let lastMetadata = '';
+  function newDiscovery() {
+    return { attempts: 0, lastSearch: -Infinity, misses: 0, fingerprints: 0,
+      lastFingerprint: -Infinity, speech: '', pending: 0 };
+  }
   let liveAnchored = false; // true once clock/pinyin/shazam has locked a valid song timestamp
   let lastAlignedIdx = -1;
   let lastAlignedAtMs = 0;
@@ -454,16 +409,19 @@ export function createVideoLyricsAdapter({
   let contextGen = 0;
   let manualOverrideKey = '';
 
-  // Continuous 4.0s rolling audio ring buffer for zero-gap Pinyin live-concert lock
-  const RING_MAX_SAMPLES = 16000 * 4;
-  let ringChunks = []; // [{ samples: Int16Array, startedAt, endedAt, rms }]
+  // Continuous 3.2s rolling audio ring buffer for zero-gap Pinyin live-concert lock
+  const RING_MAX_SAMPLES = 16000 * 3.2;
+  let ringChunks = []; // [{ samples: Int16Array, endedAt, rms }]
   let ringTotalSamples = 0;
   let rollingRunning = false;
   let rollingToken = 0;
   let rollingBusy = false;
   let lastRollingDecodeMs = 0;
   let rollingShazamTried = false;
-  let rollingSilentStreak = 0;
+  let streamActive = false;
+  let streamId = 0;
+  let streamIdleTimer = null;
+  let acceptAfterMs = 0;
 
   let lastPollAtMs = Date.now();
   let baseSongPosSec = 0;
@@ -483,48 +441,61 @@ export function createVideoLyricsAdapter({
   let closed = false;
 
   function hasFreshBrowser(now = Date.now()) {
-    return Boolean(browserCtx && now - browserCtx.receivedAt < 5500);
+    return Boolean(browserCtx && now - browserCtx.receivedAt < 10_000);
   }
 
   function clearRing() {
     ringChunks = [];
     ringTotalSamples = 0;
-    rollingSilentStreak = 0;
     lastRollingDecodeMs = 0;
   }
 
-  function appendRingChunk(samples, startedAt, endedAt, rms) {
-    ringChunks.push({ samples, startedAt, endedAt, rms });
+  function appendRingChunk(samples, endedAt, rms) {
+    ringChunks.push({ samples, endedAt, rms });
     ringTotalSamples += samples.length;
-    while (ringTotalSamples > RING_MAX_SAMPLES && ringChunks.length > 1) {
-      const drop = ringChunks.shift();
-      ringTotalSamples -= drop.samples.length;
+    while (ringTotalSamples > RING_MAX_SAMPLES) {
+      const first = ringChunks[0];
+      const remove = Math.min(first.samples.length, ringTotalSamples - RING_MAX_SAMPLES);
+      if (remove === first.samples.length) ringChunks.shift();
+      else first.samples = first.samples.subarray(remove);
+      ringTotalSamples -= remove;
     }
   }
 
-  function snapshotRing() {
-    if (!ringChunks.length || !ringTotalSamples) return null;
-    const out = new Int16Array(ringTotalSamples);
-    let offset = 0;
-    for (const c of ringChunks) {
-      out.set(c.samples, offset);
-      offset += c.samples.length;
+  function snapshotRing(maxSamples = RING_MAX_SAMPLES) {
+    if (!ringTotalSamples) return null;
+    const out = new Int16Array(Math.min(maxSamples, ringTotalSamples));
+    let offset = out.length;
+    for (let i = ringChunks.length - 1; offset > 0; i--) {
+      const samples = ringChunks[i].samples;
+      const take = Math.min(offset, samples.length);
+      offset -= take;
+      out.set(samples.subarray(samples.length - take), offset);
     }
-    return {
-      samples: out,
-      startedAt: ringChunks[0].startedAt,
-      endedAt: ringChunks[ringChunks.length - 1].endedAt,
-      durationSec: ringTotalSamples / 16000,
-    };
+    const { endedAt, rms } = ringChunks.at(-1);
+    const durationSec = out.length / 16000;
+    return { samples: out, startedAt: endedAt - durationSec * 1000, endedAt, durationSec, rms };
   }
 
-  function stopRollingLock() {
+  // Separate capture lifetime from per-video decode jobs. Heartbeats renew the
+  // lease even if there is no audio. A paused or closed tab stops renewing it.
+  function renewStreamLease() {
+    clearTimeout(streamIdleTimer);
+    streamIdleTimer = setTimeout(() => stopRollingLock(), 10_000);
+    streamIdleTimer.unref?.();
+  }
+
+  function stopRollingLock(keepWarm = false) {
     rollingToken++;
     rollingRunning = false;
     rollingBusy = false;
     clearRing();
-    if (typeof worker.stopStream === 'function') {
-      worker.stopStream().catch(() => {});
+    if (keepWarm && streamActive) return;
+    clearTimeout(streamIdleTimer);
+    if (streamActive) {
+      streamActive = false;
+      streamId++;
+      worker.stopStream?.().catch(() => {});
     }
   }
 
@@ -533,17 +504,16 @@ export function createVideoLyricsAdapter({
     asrLoopRunning = false;
   }
 
-  function clearMatch() {
+  function clearMatch(keepWarm = false) {
     stopAsrLoop();
-    stopRollingLock();
+    stopRollingLock(keepWarm);
+    if (captionSource === 'browser-cc') { captionText = ''; captionSource = ''; }
     track = null;
     lines = [];
     songPool = [];
     discoverArtistHint = '';
-    discoverAttempts = 0;
-    discoverLastSearchMs = 0;
-    discoverShazamCount = 0;
-    discoverLastShazamMs = 0;
+    discovery = newDiscovery();
+    unanchoredSince = Date.now();
     syncStrategy = '';
     liveAnchored = false;
     lastAlignedIdx = -1;
@@ -576,201 +546,218 @@ export function createVideoLyricsAdapter({
     const line = lines[idx];
     if (!line) return;
     const nextLine = idx + 1 < lines.length ? lines[idx + 1] : null;
-    const lineDur = nextLine ? Math.max(1.2, Math.min(7.5, nextLine.time - line.time)) : 3.2;
-    const completion = Number.isFinite(hit.completion) ? hit.completion : 0.85;
-    const endRatio = Number.isFinite(hit.endRatio) ? hit.endRatio : 0.92;
-    const windowDur = Number.isFinite(snap?.durationSec) ? snap.durationSec : 2.5;
-
-    // Exact end-of-match acoustics physics:
-    // The matched syllables ended `(1 - endRatio) * windowDur` seconds BEFORE `snap.endedAt`.
-    // At `snap.endedAt`, the singer has progressed `completion * lineDur` through this line
-    // PLUS `(1 - endRatio) * windowDur` seconds since the matched syllables finished (+0.25s display lead)!
-    const sinceMatchEndedSec = Math.max(0, (1 - endRatio) * windowDur);
-    const inLineProgress = completion >= 0.72
-      ? Math.min(lineDur * 0.94, Math.max(0.6, lineDur - 0.12))
-      : Math.max(0.35, completion * lineDur);
-    const targetPosAtEnd = Math.max(line.time + 0.08, line.time + inLineProgress + sinceMatchEndedSec + 0.25);
-    const currentEstimated = liveAnchored ? currentSongPos(true) : -999;
-
-    // Avoid backward micro-jitter when already locked tightly on this or next line
-    if (liveAnchored && Math.abs(targetPosAtEnd - currentEstimated) < 1.35) {
-      lastAlignedAtMs = Date.now();
-      return;
-    }
+    const lineDur = nextLine ? Math.max(0, Math.min(7.5, nextLine.time - line.time)) : 3.2;
+    const rate = browserCtx?.playbackRate || 1;
+    const sinceMatch = (1 - hit.endRatio) * snap.durationSec * rate;
+    // Compare both clocks at the end of capture. currentSongPos adds elapsed
+    // decode/network time exactly once. Leave room for sustained final notes.
+    const targetPosAtEnd = line.time + Math.min(0.95, hit.completion) * lineDur + sinceMatch;
+    const predicted = baseSongPosSec + (snap.endedAt - baseWallMs) * rate / 1000;
+    lastAlignedAtMs = Date.now();
+    discovery = newDiscovery();
+    if (liveAnchored && Math.abs(targetPosAtEnd - predicted) < 0.1) return;
+    // A repeated tail in overlapping windows must not rewind across the
+    // boundary after the clock has already advanced into the following line.
+    if (liveAnchored && nextLine && predicted >= nextLine.time && targetPosAtEnd < nextLine.time
+        && predicted - targetPosAtEnd < snap.durationSec) return;
 
     baseSongPosSec = targetPosAtEnd;
-    baseWallMs = snap?.endedAt || Date.now();
+    baseWallMs = snap.endedAt;
     pausedAtPosSec = null;
     lastPlaying = true;
     liveAnchored = true;
     lastAlignedIdx = findLyricIndex(lines, targetPosAtEnd);
-    lastAlignedAtMs = Date.now();
+  }
+
+  function selectPoolSong(song) {
+    track = { title: song.title, artist: song.artist, source: song.source, album: '', coverUrl: '', liveMode: true };
+    lines = song.lines;
+    liveAnchored = false;
+    lastAlignedIdx = -1;
+    lastError = '';
+    mode = 'lyrics';
+    syncStrategy = 'pinyin-live';
+  }
+
+  function expireFinalLine(pos) {
+    if (syncStrategy === 'pinyin-live' && liveAnchored && pos > lines.at(-1).time + 6) {
+      liveAnchored = false;
+      unanchoredSince = Date.now();
+      lastAlignedIdx = -1;
+    }
+  }
+
+  function isCurrent(token, gen) {
+    return !closed && token === rollingToken && gen === contextGen && rollingRunning;
+  }
+
+  // Only a verified lyric match can replace an existing song. A local hit
+  // resets discovery, invalidating delayed replies even within the same video.
+  async function discoverSong(session, token, gen, snap, rawText, fingerprint) {
+    const current = () => isCurrent(token, gen) && session === discovery;
+    session.pending++;
+    try {
+      const hit = fingerprint
+        ? await recognizeFn(snap.samples, { timestampMs: snap.startedAt })
+        : await lyricSearchFn(rawText.slice(-24), { artistHint: discoverArtistHint });
+      if (!current() || !hit?.title || (fingerprint && !hit.matched)) return;
+      let song = songPool.find(s => norm(s.title) === norm(hit.title));
+      if (!song) {
+        const lr = await lookupLyrics(hit.title, hit.artist);
+        if (!current() || !lr?.lines?.length) return;
+        song = { title: hit.title, artist: lr.artist || hit.artist || '', source: lr.source, lines: lr.lines };
+      }
+      const known = songPool.includes(song);
+      const verify = rawText && alignRollingTextToLrc(rawText, song.lines, -1);
+      if (verify && verify.score >= 0.54) {
+        if (!known) songPool.push(song);
+        selectPoolSong(song);
+        anchorFromPinyinHit(verify, snap);
+      } else if (fingerprint && (!songPool.length || known) && Number.isFinite(hit.offsetSec)) {
+        if (!known) songPool.push(song);
+        selectPoolSong(song);
+        baseSongPosSec = Math.max(0, hit.offsetSec);
+        baseWallMs = snap.startedAt;
+        pausedAtPosSec = null;
+        liveAnchored = true;
+        lastAlignedAtMs = Date.now();
+        discovery = newDiscovery();
+      }
+    } finally {
+      session.pending--;
+      if (!fingerprint && current()) session.misses++;
+    }
+  }
+
+  function tryFingerprint(token, gen, snap, rawText, initial = false) {
+    const now = Date.now();
+    if (ringTotalSamples < 48000) return;
+    if (initial) {
+      if (rollingShazamTried) return;
+      rollingShazamTried = true;
+    } else {
+      if (discovery.fingerprints >= 2 || now - discovery.lastFingerprint < 5500) return;
+      discovery.fingerprints++;
+      discovery.lastFingerprint = now;
+    }
+    const audio = snap.durationSec < 3 ? snapshotRing() : snap;
+    discoverSong(discovery, token, gen, audio, rawText, true).catch(() => {});
+  }
+
+  function tryLyricSearch(token, gen, snap, rawText) {
+    const now = Date.now();
+    if (discovery.attempts >= 8 || now - discovery.lastSearch < 2500) return;
+    discovery.attempts++;
+    discovery.lastSearch = now;
+    discoverSong(discovery, token, gen, snap, rawText, false).catch(() => {});
+  }
+
+  function maybeShowSpeech(rawText, clean) {
+    const previous = discovery.speech;
+    discovery.speech = clean;
+    if (!liveAsrEnabled || clean.length < 7 || new Set(clean).size < 5 || /(.)\1{2}/u.test(clean)) return;
+    const finished = discovery.attempts >= 8 && discovery.fingerprints >= 2 && !discovery.pending;
+    const fluent = previous.length >= 7 && previous !== clean && discovery.misses > 0
+      && /大家好|欢迎|今天|我们|接下来|首先|因为|所以|这个|就是|视频|然后|\b(?:today|hello|welcome|we|this)\b/i.test(rawText);
+    if (fluent || finished) {
+      mode = 'asr';
+      pushAsrLine(rawText.slice(-36));
+    }
   }
 
   async function processRollingSnapshot(token, gen) {
-    if (closed || token !== rollingToken || gen !== contextGen || rollingBusy) return;
-    if (syncStrategy !== 'pinyin-live' && syncStrategy !== 'rolling-discover') return;
-    const snap = snapshotRing();
-    if (!snap || snap.durationSec < 0.95) return;
-
+    if (!isCurrent(token, gen) || rollingBusy) return;
+    const unknown = syncStrategy === 'rolling-discover';
+    if (!unknown && (syncStrategy !== 'pinyin-live' || !lines.length)) return;
+    const pos = liveAnchored ? currentSongPos(true) : 0;
+    expireFinalLine(pos);
+    const snap = snapshotRing(liveAnchored ? 41600 : RING_MAX_SAMPLES);
+    if (!snap || snap.durationSec < (unknown ? 1.5 : 0.95)) return;
     rollingBusy = true;
     lastRollingDecodeMs = Date.now();
     try {
-      // Case A: Known song(s) in songPool (including medleys like 《淘汰》《简单爱》!)
-      if (syncStrategy === 'pinyin-live' && lines.length) {
-        // Optional one-shot Shazam check once ring reaches >= 3.2s (locks exact studio chorus clips immediately!)
-        if (!rollingShazamTried && snap.durationSec >= 3.2 && !liveAnchored) {
-          rollingShazamTried = true;
-          recognizeFn(snap.samples, { timestampMs: snap.startedAt }).then(match => {
-            if (closed || gen !== contextGen || mode !== 'lyrics' || !match?.matched) return;
-            const matchedPool = songPool.find(s => norm(match.title).includes(norm(s.title)) || norm(s.title).includes(norm(match.title)));
-            if (matchedPool && Number.isFinite(Number(match.offsetSec))) {
-              track = { title: matchedPool.title, artist: matchedPool.artist, album: '', coverUrl: '', source: matchedPool.source, liveMode: true };
-              lines = matchedPool.lines;
-              baseSongPosSec = Math.max(0, Number(match.offsetSec));
-              baseWallMs = snap.startedAt;
-              pausedAtPosSec = null;
-              liveAnchored = true;
-              lastAlignedIdx = findLyricIndex(lines, currentSongPos(true));
-              lastAlignedAtMs = Date.now();
-            }
-          }).catch(() => {});
-        }
-
-        if (!asr.isInstalled()) return;
-        const rawText = await asr.transcribeInt16(snap.samples);
-        if (closed || token !== rollingToken || gen !== contextGen || !rawText) return;
-
-        const curIdx = liveAnchored ? findLyricIndex(lines, currentSongPos(true)) : lastAlignedIdx;
-        let bestHit = alignRollingTextToLrc(rawText, lines, curIdx);
-        let bestSong = null;
-
-        // Check medley / extra candidate songs if current song didn't score strongly (or not anchored yet!)
-        if (songPool.length > 1 && (!bestHit || bestHit.score < 0.72)) {
-          for (const candidate of songPool) {
-            if (candidate.lines === lines) continue;
-            const candHit = alignRollingTextToLrc(rawText, candidate.lines, -1);
-            if (candHit && (!bestHit || candHit.score > bestHit.score + 0.08)) {
-              bestHit = candHit;
-              bestSong = candidate;
-            }
-          }
-        }
-
-        if (bestHit) {
-          if (bestSong) {
-            track = { title: bestSong.title, artist: bestSong.artist, album: '', coverUrl: '', source: bestSong.source, liveMode: true };
-            lines = bestSong.lines;
-            liveAnchored = false;
-            lastAlignedIdx = -1;
-          }
-          anchorFromPinyinHit(bestHit, snap);
-        }
+      if (unknown) tryFingerprint(token, gen, snap, '');
+      const rawText = asr.isInstalled() ? await asr.transcribeInt16(snap.samples) : '';
+      if (!isCurrent(token, gen)) return;
+      const clean = rawText.replace(/[^\p{L}\p{N}]/gu, '');
+      if (unknown) {
+        if (syncStrategy !== 'rolling-discover') return;
+        if (clean.length >= 5) tryLyricSearch(token, gen, snap, rawText);
+        maybeShowSpeech(rawText, clean);
         return;
       }
 
-      // Case B: Unlabeled video (no 《歌名》 in DOM) -> parallel Shazam + multi-attempt NetEase lyric discovery!
-      if (syncStrategy === 'rolling-discover') {
-        const now = Date.now();
-        // Parallel non-blocking Shazam at 3.0s and retry once at 8.5s (handles instrumental intros!)
-        if (snap.durationSec >= 3.0 && discoverShazamCount < 2 && now - discoverLastShazamMs > 5500) {
-          discoverShazamCount++;
-          discoverLastShazamMs = now;
-          recognizeFn(snap.samples, { timestampMs: snap.startedAt }).then(async match => {
-            if (closed || gen !== contextGen || syncStrategy !== 'rolling-discover' || !match?.matched || !match.title) return;
-            const lr = await lookupLyrics(match.title, match.artist);
-            if (closed || gen !== contextGen || syncStrategy !== 'rolling-discover') return;
-            const synced = lr?.lines?.length ? lr.lines : (match.plainLyrics || []).map((t, i) => ({ time: i * 4, text: t }));
-            if (!synced.length) return;
-            track = {
-              title: match.title, artist: match.artist || '', album: match.album || '',
-              coverUrl: match.coverUrl || '', shazamId: match.shazamId || '',
-              source: lr?.source || 'shazam', liveMode: false,
-            };
-            lines = synced;
-            songPool = [{ title: track.title, artist: track.artist, source: track.source, lines: synced }];
-            syncStrategy = 'shazam';
-            mode = 'lyrics';
-            baseSongPosSec = Math.max(0, Number(match.offsetSec) || 0);
-            baseWallMs = snap.startedAt;
-            pausedAtPosSec = null;
-            liveAnchored = true;
-            stopRollingLock();
-          }).catch(() => {});
-        }
-
-        if (!asr.isInstalled() || snap.durationSec < 1.5) return;
-        const rawText = await asr.transcribeInt16(snap.samples);
-        if (closed || token !== rollingToken || gen !== contextGen || !rawText) return;
-        const cleanLen = rawText.replace(/\s+/g, '').length;
-
-        // Multi-attempt NetEase lyric-to-song search (up to 6 tries, every 2.8s as new phrases are sung!)
-        if (cleanLen >= 5 && discoverAttempts < 6 && now - discoverLastSearchMs >= 2800) {
-          discoverAttempts++;
-          discoverLastSearchMs = now;
-          const queryTail = rawText.slice(-24);
-          lyricSearchFn(queryTail, { artistHint: discoverArtistHint }).then(async hit => {
-            if (!hit?.title || closed || gen !== contextGen || syncStrategy !== 'rolling-discover') return;
-            const lr = await lookupLyrics(hit.title, hit.artist);
-            if (closed || gen !== contextGen || syncStrategy !== 'rolling-discover' || !lr?.lines?.length) return;
-            const verify = alignRollingTextToLrc(rawText, lr.lines, -1);
-            if (verify && verify.score >= 0.50) {
-              track = { title: hit.title, artist: hit.artist || '', album: '', coverUrl: '', source: lr.source || 'netease', liveMode: true };
-              lines = lr.lines;
-              songPool = [{ title: track.title, artist: track.artist, source: track.source, lines: lr.lines }];
-              mode = 'lyrics';
-              syncStrategy = 'pinyin-live';
-              anchorFromPinyinHit(verify, snap);
-            }
-          }).catch(() => {});
-        }
-
-        // If spoken video with clear sentences (>= 5 chars) and still undiscovered after 2.5s, show crisp ASR captions!
-        if (cleanLen >= 5 && snap.durationSec >= 2.4 && syncStrategy === 'rolling-discover') {
-          mode = 'asr';
-          pushAsrLine(rawText.slice(-36), '');
+      const age = Date.now() - (lastAlignedAtMs || unanchoredSince);
+      const stale = !liveAnchored || age > 4500 || pos > lines.at(-1).time + 4;
+      const curIdx = liveAnchored ? findLyricIndex(lines, pos) : lastAlignedIdx;
+      let best = alignRollingTextToLrc(rawText, lines, curIdx);
+      let winner = null;
+      if (songPool.length > 1 && (stale || !best || best.score < 0.72)) {
+        for (const song of songPool) {
+          if (song.lines === lines) continue;
+          const hit = alignRollingTextToLrc(rawText, song.lines);
+          if (hit && (!best || hit.score > best.score + (stale || winner ? 0 : 0.08))) {
+            best = hit;
+            winner = song;
+          }
         }
       }
-    } catch {
-      // Never leak errors or raw garbled ASR words when official LRC is active
+      if (best) {
+        if (winner) selectPoolSong(winner);
+        anchorFromPinyinHit(best, snap);
+        return;
+      }
+
+      const noLock = !liveAnchored && Date.now() - unanchoredSince > 8000 && snap.rms > 0.03 && clean.length >= 6;
+      if (autoRecognize && (age > 10_000 || noLock)) {
+        tryFingerprint(token, gen, snap, rawText);
+        if (clean.length >= 5) tryLyricSearch(token, gen, snap, rawText);
+      } else if (!liveAnchored && !lastAlignedAtMs) {
+        tryFingerprint(token, gen, snap, rawText, true);
+      }
     } finally {
-      rollingBusy = false;
+      if (token === rollingToken) rollingBusy = false;
     }
   }
 
   function onRollingChunk(chunk, token, gen) {
-    if (closed || token !== rollingToken || gen !== contextGen) return;
-    if (!chunk?.ok || !chunk.pcmBase64) return;
-    // Pause decoding while browser video is paused or muted
-    if (hasFreshBrowser() && (!browserCtx.playing || browserCtx.muted)) return;
-    if (Number(chunk.rms) < 0.003) {
-      rollingSilentStreak++;
-      return;
-    }
-    rollingSilentStreak = 0;
+    if (!isCurrent(token, gen) || !chunk?.ok || !chunk.pcmBase64) return;
+    if (browserCtx && (!browserCtx.playing || browserCtx.muted)) return;
+    const endedAt = chunk.endedAt || Date.now();
+    if (endedAt <= acceptAfterMs) return;
     const raw = Buffer.from(chunk.pcmBase64, 'base64');
-    const samples = new Int16Array(raw.buffer, raw.byteOffset, raw.byteLength >> 1);
-    appendRingChunk(samples, chunk.startedAt || Date.now() - 500, chunk.endedAt || Date.now(), Number(chunk.rms) || 0);
-
-    // Run fast (every 550ms) before first lock for sub-second response; 1100ms once smoothly locked
-    const minInterval = syncStrategy === 'rolling-discover' ? 1200 : (liveAnchored ? 1100 : 550);
-    if (!rollingBusy && Date.now() - lastRollingDecodeMs >= minInterval) {
+    let samples = new Int16Array(raw.buffer, raw.byteOffset, raw.byteLength >> 1);
+    // Trim the in-flight packet at a swipe, including when a recycled player
+    // changes source halfway through a 500 ms WASAPI chunk.
+    const available = Math.floor((endedAt - acceptAfterMs) * 16);
+    if (samples.length > available) samples = samples.subarray(samples.length - available);
+    if (!samples.length) return;
+    if (ringChunks.length && endedAt - ringChunks.at(-1).endedAt > samples.length / 16 + 300) clearRing();
+    appendRingChunk(samples, endedAt, Number(chunk.rms) || 0);
+    if (Number(chunk.rms) < 0.003) return;
+    const interval = liveAnchored ? 900 : 450;
+    if (!rollingBusy && Date.now() - lastRollingDecodeMs >= interval) {
       processRollingSnapshot(token, gen).catch(() => {});
     }
   }
 
   function startRollingPinyinLock(gen) {
-    if (closed || gen !== contextGen || rollingRunning) return;
+    if (closed || gen !== contextGen || rollingRunning || (browserCtx && (!browserCtx.playing || browserCtx.muted))) return;
     const token = ++rollingToken;
     rollingRunning = true;
     clearRing();
-
+    acceptAfterMs = streamActive ? Date.now() : 0;
+    if (browserCtx) renewStreamLease();
+    if (streamActive) return;
     if (typeof worker.startStream === 'function') {
-      worker.startStream(500, chunk => onRollingChunk(chunk, token, gen)).catch(() => {
-        if (token === rollingToken) {
-          rollingRunning = false;
-          startRollingFallbackLoop(token, gen);
-        }
+      streamActive = true;
+      const id = ++streamId;
+      worker.startStream(500, chunk => {
+        if (streamId === id) onRollingChunk(chunk, rollingToken, contextGen);
+      }).catch(() => {
+        if (streamId !== id) return;
+        streamActive = false;
+        if (rollingRunning && !closed) startRollingFallbackLoop(rollingToken, contextGen);
       });
       return;
     }
@@ -803,8 +790,9 @@ export function createVideoLyricsAdapter({
   }
 
   async function processAsrChunk(int16Samples) {
+    const gen = contextGen;
     const raw = await asr.transcribeInt16(int16Samples);
-    if (!raw) return '';
+    if (!raw || gen !== contextGen || mode !== 'asr') return '';
     // Stage 3: Snap noisy live-concert singing onto official LRC if already matched (using Pinyin + Dice!)
     if (asrSnapLines.length) {
       const aligned = alignRollingTextToLrc(raw, asrSnapLines, asrSnapIndex)
@@ -824,9 +812,9 @@ export function createVideoLyricsAdapter({
     if (!asrLyricSearched && !asrSnapLines.length && raw.length >= 6) {
       asrLyricSearched = true;
       lyricSearchFn(raw).then(async hit => {
-        if (!hit?.title || closed || mode !== 'asr') return;
+        if (!hit?.title || closed || gen !== contextGen || mode !== 'asr') return;
         const lr = await lookupLyrics(hit.title, hit.artist);
-        if (!lr?.lines?.length) return;
+        if (closed || gen !== contextGen || mode !== 'asr' || !lr?.lines?.length) return;
         const verify = alignRollingTextToLrc(raw, lr.lines, -1) || fuzzySnapToLrc(raw, lr.lines, -1);
         if (verify && verify.score >= 0.50) {
           asrSnapLines = lr.lines;
@@ -901,97 +889,114 @@ export function createVideoLyricsAdapter({
     return Math.max(0, baseSongPosSec + ((Date.now() - baseWallMs) / 1000) * rate + offsetDeltaSec);
   }
 
-  async function lookupLyrics(title, artist) {
-    const key = norm(title) + '|' + norm(artist);
+  async function lookupLyrics(title, artist = '', alternatives = []) {
+    const artists = [...new Set([artist, ...alternatives].filter(a => a && norm(a) !== norm(title)))];
+    const key = [title, ...artists].map(norm).join('|');
     const cached = lyricsCache.get(key);
     if (cached && Date.now() - cached.at < 30 * 60_000) return cached.value;
-    const value = await lyricsFn(title, artist);
-    if (lyricsCache.size > 64) lyricsCache.delete(lyricsCache.keys().next().value);
+
+    async function lookup() {
+      let best = null;
+      // Bound request fan-out for posts with many promotional hashtags.
+      for (const name of [...artists.slice(0, 3), '']) {
+        let lr;
+        try { lr = await lyricsFn(title, name, artists); } catch { continue; }
+        const clean = lr?.lines?.filter(l => Number.isFinite(l.time) && !isCreditLine(l.text));
+        if (!clean?.length) continue;
+        const actual = lr.artist ?? name;
+        const exact = artists.some(a => norm(a) === norm(actual));
+        const candidate = { ...lr, artist: actual, lines: clean, score: lr.score ?? (exact ? 11 : 6) };
+        // Provider adapters enforce the four-line minimum. An injected
+        // pre-parsed source may supply a shorter excerpt.
+        if (!validLyrics(clean)) {
+          if (mockFetchLyrics && clean.length === lr.lines.length && !best) best = candidate;
+          continue;
+        }
+        if (!validLyrics(best?.lines)) best = null;
+        if (exact || candidate.score === 11) return candidate;
+        best = betterLyrics(best, candidate);
+      }
+      return best || (!mockFetchLyrics && await fetchLrclib(title, artist, fetchImpl)) || null;
+    }
+
+    if (lyricsCache.size >= 64) lyricsCache.delete(lyricsCache.keys().next().value);
+    const value = lookup().catch(() => null);
     lyricsCache.set(key, { value, at: Date.now() });
-    return value;
+    const result = await value;
+    if (!result && lyricsCache.get(key)?.value === value) lyricsCache.delete(key);
+    return result;
   }
 
-  async function loadSongForBrowser({ title, artist = '', extraTitles = [], confidence = 'high', isLiveOrCover = true, via = 'browser', durationSec = 0, currentTimeSec = 0, playing = true }, gen) {
-    clearMatch();
+  async function loadSongForBrowser({ title, artist = '', artists = [], extraTitles = [], confidence = 'high',
+    isLiveOrCover = true, via = 'browser', durationSec = 0, currentTimeSec = 0, playing = true }, gen, preserveAudio = false) {
+    const titles = [...new Set([title, ...extraTitles])].slice(0, 6);
+    const live = isLiveOrCover || titles.length > 1 || durationSec < 60;
+    const preCapture = live || (browserCtx?.site === 'douyin' && via !== 'manual');
+    const retained = preserveAudio && rollingRunning ? ringChunks : [];
+    clearMatch(preCapture);
     offsetDeltaSec = 0;
     lastError = '';
-    discoverArtistHint = artist || '';
+    discoverArtistHint = artist;
     mode = 'lyrics';
-    syncStrategy = isLiveOrCover ? 'pinyin-live' : 'browser-clock';
-    track = { title, artist, album: '', coverUrl: '', source: via, liveMode: Boolean(isLiveOrCover) };
-    liveAnchored = false;
-    lastPlaying = Boolean(playing);
+    syncStrategy = live ? 'pinyin-live' : 'browser-clock';
+    track = { title, artist, album: '', coverUrl: '', source: via, liveMode: live };
+    lastPlaying = playing;
+    if (preCapture) {
+      startRollingPinyinLock(gen);
+      if (rollingRunning && retained.length) {
+        ringChunks = retained;
+        ringTotalSamples = retained.reduce((n, c) => n + c.samples.length, 0);
+      }
+    }
 
-    // Fetch primary song + any medley/extra titles in parallel (< 0.35s total!)
-    const allTitles = [title, ...(Array.isArray(extraTitles) ? extraTitles : [])]
-      .filter((t, i, arr) => t && arr.indexOf(t) === i)
-      .slice(0, 3);
-    const results = await Promise.all(allTitles.map(async t => {
-      const lr = await lookupLyrics(t, t === title ? artist : (artist && artist !== t ? artist : ''));
-      return lr?.lines?.length ? { title: t, artist: t === artist ? '' : artist, source: lr.source || via, lines: lr.lines } : null;
-    }));
-    if (closed || gen !== contextGen) return;
-
-    const loaded = results.filter(Boolean);
-    if (!loaded.length) {
-      // No LRC found for guessed title -> fall back smoothly to rolling discovery (Shazam + NetEase lyric search)
-      if (confidence === 'low') {
-        startRollingDiscovery(artist, gen);
+    // Make each title usable as soon as it arrives. Slow alternatives must
+    // never block or overwrite a song that has already locked.
+    await Promise.all(titles.map(async t => {
+      const lr = await lookupLyrics(t, artist, artists);
+      if (closed || gen !== contextGen || !lr?.lines?.length) return;
+      if (confidence === 'low' && !validLyrics(lr.lines)) return;
+      const song = { title: t, artist: lr.artist || '', source: lr.source || via, lines: lr.lines };
+      songPool.push(song);
+      if (liveAnchored || (lines.length && t !== title)) return;
+      const end = song.lines.at(-1).time;
+      if (!live && end > 0 && Math.abs(durationSec - end) <= 35) {
+        stopRollingLock();
+        lines = song.lines;
+        track = { ...track, artist: song.artist, source: song.source };
+        baseSongPosSec = browserCtx?.currentTime ?? currentTimeSec;
+        baseWallMs = browserCtx?.receivedAt ?? Date.now();
+        pausedAtPosSec = (browserCtx?.playing ?? playing) ? null : baseSongPosSec;
+        liveAnchored = true;
+        lastAlignedIdx = findLyricIndex(lines, baseSongPosSec);
         return;
       }
-      lastError = `未找到《${title}》的同步歌词`;
-      track = { ...track, source: '' };
-      if (browserCtx?.captionText) {
-        mode = 'captions';
-        syncStrategy = 'browser-cc';
-        captionText = browserCtx.captionText;
-        captionSource = 'browser-cc';
-      } else {
-        startRollingDiscovery(artist, gen);
-      }
-      return;
+      selectPoolSong(song);
+      startRollingPinyinLock(gen);
+      processRollingSnapshot(rollingToken, gen).catch(() => {});
+    }));
+    if (closed || gen !== contextGen || songPool.length) return;
+    if (confidence !== 'low') lastError = `未找到《${title}》的同步歌词`;
+    if (browserCtx?.captionText) {
+      stopRollingLock();
+      track = null;
+      mode = 'captions';
+      syncStrategy = 'browser-cc';
+      captionText = browserCtx.captionText;
+      captionSource = 'browser-cc';
+    } else {
+      startRollingDiscovery(artist, gen);
     }
-
-    songPool = loaded;
-    const primary = loaded[0];
-    lines = primary.lines;
-    const lrcEndSec = lines.at(-1)?.time || 0;
-    // Direct browser-clock sync ONLY when it's a single full studio/MV track whose duration matches the official song!
-    const directClock = loaded.length === 1 && !isLiveOrCover && durationSec >= 60 && lrcEndSec > 0 && Math.abs(durationSec - lrcEndSec) <= 35;
-
-    track = {
-      title: primary.title,
-      artist: primary.artist,
-      album: '',
-      coverUrl: '',
-      source: primary.source || via,
-      liveMode: !directClock,
-    };
-
-    if (directClock) {
-      syncStrategy = 'browser-clock';
-      baseSongPosSec = Math.max(0, Number(currentTimeSec) || 0);
-      baseWallMs = Date.now();
-      pausedAtPosSec = playing ? null : baseSongPosSec;
-      liveAnchored = true;
-      lastAlignedIdx = findLyricIndex(lines, baseSongPosSec);
-      return;
-    }
-
-    // Live concert / medley / piano cover / short Douyin clip -> continuous 0.5s rolling WASAPI + Pinyin alignment!
-    syncStrategy = 'pinyin-live';
-    liveAnchored = false;
-    startRollingPinyinLock(gen);
   }
 
   function startRollingDiscovery(artistHint, gen) {
     if (closed || gen !== contextGen) return;
-    clearMatch();
+    track = null;
     offsetDeltaSec = 0;
     discoverArtistHint = artistHint || '';
     mode = 'listening';
     syncStrategy = 'rolling-discover';
     startRollingPinyinLock(gen);
+    processRollingSnapshot(rollingToken, gen).catch(() => {});
   }
 
   async function ingestBrowserContext(raw = {}) {
@@ -1031,64 +1036,28 @@ export function createVideoLyricsAdapter({
     if (switched) {
       lastBrowserVideoKey = videoKey;
       manualOverrideKey = '';
+      lastMetadata = '';
       contextGen++;
-      const gen = contextGen;
-
-      // Priority 1: Try extracting song metadata immediately from page DOM (< 0.01s!)
-      const extracted = extractSongFromBrowserContext(browserCtx);
-      if (extracted?.title) {
-        await loadSongForBrowser({
-          title: extracted.title,
-          artist: extracted.artist,
-          extraTitles: extracted.extraTitles || [],
-          confidence: extracted.confidence || 'high',
-          isLiveOrCover: extracted.isLiveOrCover,
-          via: 'browser-' + extracted.via,
-          durationSec: duration,
-          currentTimeSec: currentTime,
-          playing,
-        }, gen);
-        return buildState(null);
-      }
-
-      // Priority 0/2: Native verbatim CC subtitles (Bilibili CC / YouTube CC / <track>)
-      clearMatch();
-      offsetDeltaSec = 0;
-      if (caption) {
-        mode = 'captions';
-        syncStrategy = 'browser-cc';
-        captionText = caption;
-        captionSource = 'browser-cc';
-        return buildState(null);
-      }
-
-      // Priority 3: Unlabeled video -> instant non-blocking 500ms rolling Shazam + NetEase lyric discovery!
-      if (autoRecognize && playing && !muted) {
-        startRollingDiscovery(extracted?.artist || '', gen);
-      } else {
-        mode = 'idle';
-      }
-      return buildState(null);
     }
 
-    // Same video update:
-    // 1. If a page initially had empty desc/metadata (SPA hydration) and now has a song title, pick it up!
-    if (!track && !manualOverrideKey && (desc || musicTitle || title)) {
+    // Hydration changes metadata without changing the media identity. Don't
+    // restart exhausted hashtag lookups on every 250 ms heartbeat.
+    const metadata = JSON.stringify([title, desc, musicTitle, hashtags, mentions]);
+    if (!manualOverrideKey && lastMetadata !== metadata && (switched || !track || !liveAnchored)) {
+      lastMetadata = metadata;
       const extracted = extractSongFromBrowserContext(browserCtx);
       if (extracted?.title) {
-        contextGen++;
-        await loadSongForBrowser({
-          title: extracted.title,
-          artist: extracted.artist,
-          extraTitles: extracted.extraTitles || [],
-          confidence: extracted.confidence || 'high',
-          isLiveOrCover: extracted.isLiveOrCover,
-          via: 'browser-' + extracted.via,
-          durationSec: duration,
-          currentTimeSec: currentTime,
-          playing,
-        }, contextGen);
+        if (!switched) contextGen++;
+        await loadSongForBrowser({ ...extracted, via: 'browser-' + extracted.via,
+          durationSec: duration, currentTimeSec: currentTime, playing }, contextGen, !switched && !seeked);
         return buildState(null);
+      }
+      if (switched) {
+        const listen = !caption && autoRecognize;
+        clearMatch(listen);
+        offsetDeltaSec = 0;
+        if (listen) startRollingDiscovery(extracted?.artist, contextGen);
+        else mode = 'idle';
       }
     }
 
@@ -1103,15 +1072,22 @@ export function createVideoLyricsAdapter({
 
     // 3. Handle seek/pause in Pinyin live-concert or rolling-discovery mode cleanly
     if (syncStrategy === 'pinyin-live' || syncStrategy === 'rolling-discover') {
-      if (seeked) {
-        liveAnchored = false;
-        lastAlignedIdx = -1;
-        pausedAtPosSec = null;
-        clearRing();
+      if (seeked || !playing || muted) {
+        stopRollingLock(true);
+        discovery = newDiscovery();
+        if (seeked) {
+          liveAnchored = false;
+          lastAlignedIdx = -1;
+          lastAlignedAtMs = 0;
+          unanchoredSince = now;
+          rollingShazamTried = false;
+          pausedAtPosSec = null;
+        }
       }
-      if (playing && !muted && !rollingRunning) {
-        startRollingPinyinLock(contextGen);
-      }
+      if (playing && !muted) {
+        if (!rollingRunning) startRollingPinyinLock(contextGen);
+        else renewStreamLease();
+      } else if (prevCtx?.playing && !prevCtx.muted && streamActive) renewStreamLease();
       return buildState(null);
     }
 
@@ -1169,7 +1145,12 @@ export function createVideoLyricsAdapter({
 
   async function recognizeNow({ manual = false, durationMs = 4500 } = {}) {
     if (closed) return buildState(null);
-    if (recognizing) return recognizing;
+    if (recognizing) {
+      await recognizing;
+      return buildState(null);
+    }
+    const gen = contextGen;
+    const outdated = () => closed || gen !== contextGen;
     recognizing = (async () => {
       lastRecognizeAt = Date.now();
       lastError = '';
@@ -1179,9 +1160,7 @@ export function createVideoLyricsAdapter({
         if (extracted?.title) {
           contextGen++;
           await loadSongForBrowser({
-            title: extracted.title,
-            artist: extracted.artist,
-            isLiveOrCover: extracted.isLiveOrCover,
+            ...extracted,
             via: 'browser-' + extracted.via,
             durationSec: browserCtx.duration,
             currentTimeSec: browserCtx.currentTime,
@@ -1194,6 +1173,7 @@ export function createVideoLyricsAdapter({
       if (!track || manual) mode = 'listening';
       try {
         const cap = await worker.capture(durationMs);
+        if (outdated()) return;
         if (!cap?.ok || !cap.pcmBase64) throw new Error(cap?.error || '音频捕获失败');
         if (Number(cap.rms) < 0.002) {
           if (manual) {
@@ -1206,8 +1186,10 @@ export function createVideoLyricsAdapter({
         const raw = Buffer.from(cap.pcmBase64, 'base64');
         const samples = new Int16Array(raw.buffer, raw.byteOffset, raw.byteLength >> 1);
         const match = await recognizeFn(samples, { timestampMs: cap.startedAt || Date.now() });
+        if (outdated()) return;
         if (match?.matched && match.title) {
           const lr = await lookupLyrics(match.title, match.artist);
+          if (outdated()) return;
           const synced = lr?.lines?.length ? lr.lines : (match.plainLyrics || []).map((t, i) => ({ time: i * 4, text: t }));
           clearMatch();
           track = {
@@ -1232,9 +1214,11 @@ export function createVideoLyricsAdapter({
         }
         // Fallback 1: parse song title from SMTC if video title explicitly names a song
         const np = await media?.nowPlaying?.().catch(() => null);
+        if (outdated()) return;
         const parsed = extractSongFromTitle(np?.title);
         if (parsed?.title) {
           const lr = await lookupLyrics(parsed.title, parsed.artist);
+          if (outdated()) return;
           if (lr?.lines?.length) {
             clearMatch();
             track = { title: parsed.title, artist: parsed.artist || '', album: '', coverUrl: '', source: lr.source, liveMode: false };
@@ -1255,21 +1239,21 @@ export function createVideoLyricsAdapter({
           syncStrategy = 'asr-speech';
           lastPollAtMs = Date.now();
           await processAsrChunk(samples);
-          startAsrLoop();
+          if (!outdated()) startAsrLoop();
           return;
         }
         // Fallback 3: Windows 11 Live Captions if running
         await pollLiveCaptions(true);
+        if (outdated()) return;
         clearMatch();
         mode = liveCaptionsRunning && captionText ? 'captions' : 'unmatched';
         if (mode === 'captions') syncStrategy = 'livecaptions';
       } catch (err) {
+        if (outdated()) return;
         lastError = err?.message || '识曲失败';
         if (!track) mode = liveCaptionsRunning && captionText ? 'captions' : 'unmatched';
-      } finally {
-        recognizing = null;
       }
-    })();
+    })().finally(() => { recognizing = null; });
     await recognizing;
     return buildState(await media?.nowPlaying?.().catch(() => null));
   }
@@ -1280,7 +1264,9 @@ export function createVideoLyricsAdapter({
     const playing = freshBrowser
       ? Boolean(browserCtx.playing)
       : (np?.available ? Boolean(np.playing) : (mode === 'lyrics' && lastPlaying));
-    const pos = mode === 'lyrics' && liveAnchored ? currentSongPos(playing) : 0;
+    let pos = mode === 'lyrics' && liveAnchored ? currentSongPos(playing) : 0;
+    expireFinalLine(pos);
+    if (!liveAnchored) pos = 0;
     const idx = mode === 'lyrics' && liveAnchored ? findLyricIndex(lines, pos) : -1;
     const cur = idx >= 0 ? lines[idx] : null;
     const next = idx >= 0 && idx + 1 < lines.length ? lines[idx + 1] : (idx === -1 && liveAnchored && lines[0] ? lines[0] : null);
@@ -1301,7 +1287,7 @@ export function createVideoLyricsAdapter({
         }));
         currentLine = cur?.text || '';
         currentTranslation = cur?.translation || '';
-      } else if (lines.length) {
+      } else if (lines.length && !lastAlignedAtMs) {
         // Song LRC already loaded, waiting for Pinyin lock on live concert singing (NEVER show garbled ASR!)
         const firstReal = Math.max(0, lines.findIndex(item => !isCreditLine(item.text)));
         windowLines = lines.slice(firstReal, firstReal + 4).map((item, k) => ({
@@ -1365,12 +1351,13 @@ export function createVideoLyricsAdapter({
     const freshBrowser = hasFreshBrowser(now);
 
     // If browser extension closed/expired after being active, stop background rolling audio cleanly
-    if (!freshBrowser && browserCtx && now - browserCtx.receivedAt > 8000) {
+    if (!freshBrowser && browserCtx && now - browserCtx.receivedAt >= 10_000) {
       if (['pinyin-live', 'rolling-discover', 'browser-clock', 'browser-cc'].includes(syncStrategy)) {
         clearMatch();
         if (captionSource === 'browser-cc') { captionText = ''; captionSource = ''; }
         mode = 'idle';
       }
+      contextGen++;
       browserCtx = null;
       lastBrowserVideoKey = '';
     }

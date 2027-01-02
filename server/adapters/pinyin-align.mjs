@@ -200,12 +200,12 @@ export function syllableSimilarity(a, b) {
   return 0;
 }
 
-const CREDIT_LINE_RE = /^\s*(?:作词|作曲|编曲|词|曲|演唱|歌手|原唱|制作人|监制|出品|出品人|混音|母带|录音|和声|吉他|贝斯|鼓|弦乐|钢琴|键盘|配唱|企划|统筹|发行|版权|词曲|词\s*[:：]|曲\s*[:：]|lyric|music|vocal|arrange|mix|master|producer|op|sp)\s*[:：\-]/i;
+const CREDIT_LINE_RE = /^\s*(?:作词|作曲|编曲|词|曲|演唱|歌手|原唱|制作人|监制|出品|出品人|混音|母带|录音|和声|吉他|贝斯|鼓|弦乐|钢琴|键盘|配唱|企划|统筹|发行|版权|词曲|词\s*[:：]|曲\s*[:：]|制作|词作者|曲作者|作词作曲|编写|编配|混音师|录音师|母带处理|lyrics?|composer|music|vocals?|arrang(?:e|er|ement)|mix(?:ing)?|master(?:ing)?|producer|op|sp)(?:\s*by)?\s*[:：\-]/i;
 
 export function isCreditLine(text) {
   const s = String(text || '').trim();
   if (!s) return true;
-  if (CREDIT_LINE_RE.test(s)) return true;
+  if (CREDIT_LINE_RE.test(s) || /^(?:纯音乐[，, ]*请欣赏|此歌曲为纯音乐|暂无歌词|本歌曲为纯音乐)/.test(s)) return true;
   // Pure song title header like "埋葬冬天 - 汪苏泷" at time 00:00
   if (/^[^\s]{1,20}\s*[-—–]\s*[^\s]{1,16}$/.test(s)) return true;
   return false;
@@ -223,7 +223,7 @@ export function phoneticWindowScore(asrTokens, lineTokens) {
   let prev = new Float32Array(n + 1);
   let prevMatch = new Uint16Array(n + 1);
   let bestVal = 0;
-  let bestEndJ = 0;
+  let bestEndJ = 0, bestEndI = 0;
   let bestMatched = 0;
 
   for (let i = 1; i <= m; i++) {
@@ -247,6 +247,7 @@ export function phoneticWindowScore(asrTokens, lineTokens) {
       if (val > bestVal || (val === bestVal && j > bestEndJ)) {
         bestVal = val;
         bestEndJ = j;
+        bestEndI = i;
         bestMatched = cnt;
       }
     }
@@ -262,7 +263,9 @@ export function phoneticWindowScore(asrTokens, lineTokens) {
   return {
     score: Number(score.toFixed(4)),
     matched: bestMatched,
-    endRatio: n > 0 ? bestEndJ / n : 0,
+    endRatio: bestEndJ / n,
+    // A clean suffix can finish the line even if its opening was outside the window.
+    completion: bestEndI / m,
   };
 }
 
@@ -281,24 +284,22 @@ export function alignRollingTextToLrc(asrText, lrcLines, currentIdx = -1) {
     if (lineTokens.length < 2) continue;
 
     let res = phoneticWindowScore(asrTokens, lineTokens);
-    let completion = lineTokens.length ? Math.min(1, res.matched / lineTokens.length) : 1;
+    let completion = res.completion;
 
     // Multi-clause NetEase lines (e.g. "还记得那一年 牵你手逛海边"): also score each clause independently
     // so singing the first or second half cleanly locks without being penalized by the un-sung half!
     if (lineTokens.length >= 9 && /[\s,，、；;]/.test(item.text)) {
       const clauses = item._clauses || (item._clauses = item.text
         .split(/[\s,，、；;]+/)
-        .map(part => tokenizePhonetic(part))
-        .filter(toks => toks.length >= 3));
-      for (let ci = 0; ci < clauses.length; ci++) {
-        const cToks = clauses[ci];
-        const cr = phoneticWindowScore(asrTokens, cToks);
+        .map(part => tokenizePhonetic(part)));
+      let offset = 0;
+      for (const clause of clauses) {
+        const cr = phoneticWindowScore(asrTokens, clause);
         if (cr.matched >= 3 && cr.score > res.score + 0.04) {
           res = cr;
-          completion = clauses.length > 1
-            ? Math.min(1, (ci + Math.min(1, cr.matched / cToks.length)) / clauses.length)
-            : Math.min(1, cr.matched / cToks.length);
+          completion = (offset + cr.completion * clause.length) / lineTokens.length;
         }
+        offset += clause.length;
       }
     }
 
@@ -376,88 +377,55 @@ export function extractSongFromBrowserContext(ctx = {}) {
   const combined = [rawTitle, rawDesc, rawMusic, ...hashtags, ...mentions].filter(Boolean).join(' ');
   const isLiveOrCover = LIVE_COVER_RE.test(combined);
 
-  // Gather candidate artist names from @mentions and #hashtags
-  const collectArtist = (excludeTitle = '') => {
-    const ex = excludeTitle.toLowerCase();
-    // 1. Explicit @mentions in post body (e.g. "@汪苏泷") are super reliable!
-    for (const m of mentions) {
-      const a = cleanArtistTag(m);
-      if (a && a.toLowerCase() !== ex && a.length >= 2 && a.length <= 12) return a;
-    }
-    const inlineMentions = [...combined.matchAll(/@([^\s#@《》【】，。！？,.!?]{2,14})/g)].map(m => m[1]);
-    for (const m of inlineMentions) {
-      if (m === rawAuthor && isLiveOrCover) continue; // skip fan uploader's own handle
-      const a = cleanArtistTag(m);
-      if (a && a.toLowerCase() !== ex) return a;
-    }
-    // 2. Short #hashtags that aren't the song title itself (e.g. "#汪苏泷")
-    const allTags = [...hashtags, ...[...combined.matchAll(/#([^\s#@《》【】，。！？,.!?]{2,20})/g)].map(m => m[1])];
-    // Prefer exact short tags first (2-6 chars) before trimmed compound tags ("#汪苏泷演唱会" -> "汪苏泷")
-    const exactShort = allTags.map(t => t.replace(/^#/, '').trim()).filter(t => t.length >= 2 && t.length <= 8 && !LIVE_COVER_RE.test(t) && t.toLowerCase() !== ex && !/^(?:我的|今日|每日|热门|推荐|音乐|歌曲|好听|单曲循环|怀旧|经典|神级|开口|宝藏|追星)/.test(t));
-    if (exactShort.length) return exactShort[0];
-    for (const t of allTags) {
-      const a = cleanArtistTag(t);
-      if (a && a.toLowerCase() !== ex && a.length >= 2) return a;
-    }
-    // 3. Music bar "歌名 - 歌手" or "@歌手创作的原声"
-    if (rawMusic) {
-      const orig = /^@?([^\s@#]{2,14})(?:创作的原声|的原声)/.exec(rawMusic);
-      if (orig && orig[1] !== rawAuthor) return cleanArtistTag(orig[1]);
-      const dash = /[-—–]\s*([^\s()（）【】]{2,20})$/.exec(rawMusic);
-      if (dash && dash[1].toLowerCase() !== ex) return dash[1].trim();
-    }
-    return '';
+  const generic = s => GENERIC_DOUYIN_RE.test(s) || ORIGINAL_SOUND_RE.test(s)
+    || /^(?:[48]k|hd|1080p|60fps|高音质|高清|超清|无损|官方|完整版|现场|纯享|翻唱|演唱会|直拍|饭拍|live|mv|official|修复|中字|双语|歌词|版|视频|音乐|神级现场|[ ·\-])+$/i.test(s);
+  const tags = [...new Set([...hashtags, ...Array.from(combined.matchAll(/#([^\s#@《》「」【】，。！？,.!?]{2,20})/g), m => m[1])]
+    .map(t => t.replace(/^#/, '').trim()).filter(t => t && !generic(t)))];
+  const names = [...mentions, ...Array.from(combined.matchAll(/@([^\s#@《》「」【】，。！？,.!?]{2,18})/g), m => m[1])]
+    .filter(m => !(isLiveOrCover && m.replace(/^@/, '') === rawAuthor));
+  const artistsFor = (titles, explicit = '') => {
+    const excluded = titles.map(t => t.toLowerCase());
+    const candidates = [explicit, ...names, ...tags].flatMap(s => s.split(/[、/&＆]+/))
+      .filter(s => !generic(s)).map(cleanArtistTag)
+      .filter(s => s.length >= 2 && !generic(s) && !excluded.includes(s.toLowerCase()));
+    return [...new Set(candidates)];
+  };
+  const result = (title, via, explicit = '', extraTitles = [], confidence = 'high') => {
+    const artists = artistsFor([title, ...extraTitles], explicit);
+    return { title, artist: artists[0] || '', artists, extraTitles, confidence, via,
+      isLiveOrCover: isLiveOrCover || extraTitles.length > 0 };
   };
 
-  // Strategy 1: Explicit 《歌名》 in desc / title / musicTitle (95% of Chinese music videos, including medleys 《淘汰》《简单爱》!)
-  const quotedSource = [rawDesc, rawTitle, rawMusic].filter(Boolean).join(' ');
-  const allQuoted = [...quotedSource.matchAll(/《([^》]{1,40})》/g)]
-    .map(m => m[1].trim())
-    .filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+  const quotedSource = [rawDesc, rawTitle, ORIGINAL_SOUND_RE.test(rawMusic) ? '' : rawMusic].join(' ');
+  const quoted = [...quotedSource.matchAll(/《([^》]{1,40})》|「([^」]{1,40})」|【([^】]{1,40})】/g)];
+  const allQuoted = [...new Set(quoted.map(m => (m[1] || m[2] || m[3]).trim()).filter(t => t && !generic(t)))];
   if (allQuoted.length) {
-    const title = allQuoted[0];
-    let artist = collectArtist(title);
-    if (!artist) {
-      // Check text right before 《title》 in Bilibili/YouTube titles (e.g. "周杰伦《晴天》官方MV")
-      const src = (rawTitle || rawDesc).replace(SITE_SUFFIX_RE, '').replace(/【[^】]{1,24}】/g, ' ').trim();
-      const before = src.slice(0, src.indexOf('《')).replace(/[#@()（）\[\]【】「」『』]/g, ' ').trim().split(/\s+/).at(-1) || '';
-      if (before.length >= 2 && before.length <= 12 && !LIVE_COVER_RE.test(before) && !/的|版|听|唱|来|看|最|好/.test(before.slice(-1))) {
-        artist = before;
-      }
-    }
-    return {
-      title,
-      artist,
-      extraTitles: allQuoted.slice(1, 3),
-      isLiveOrCover: isLiveOrCover || allQuoted.length > 1,
-      confidence: 'high',
-      via: 'quoted',
-    };
+    const [title, ...extra] = allQuoted;
+    const first = quoted.find(m => (m[1] || m[2] || m[3]).trim() === title);
+    const before = quotedSource.slice(0, first.index).replace(/【[^】]+】/g, ' ').trim().split(/\s+/).at(-1);
+    const explicit = before && before.length <= 12 && !LIVE_COVER_RE.test(before) && !generic(before)
+      && !/[的版听唱来看最好]$|[#@]/.test(before) ? before : '';
+    const barArtist = !ORIGINAL_SOUND_RE.test(rawMusic) && rawMusic.match(/[-—–]\s*([^-—–]+)$/)?.[1];
+    return result(title, 'quoted', [explicit, barArtist].filter(Boolean).join('/'), extra);
   }
 
   // Strategy 2: Douyin / Music bar explicit "Song - Artist" (ignoring "@user创作的原声")
   if (rawMusic && !ORIGINAL_SOUND_RE.test(rawMusic) && !GENERIC_DOUYIN_RE.test(rawMusic)) {
-    const cleanedMusic = rawMusic.replace(/^♫\s*/, '').replace(SITE_SUFFIX_RE, '').trim();
+    const cleanedMusic = rawMusic.replace(/^[♫♪🎵🎶]+\s*/u, '').replace(SITE_SUFFIX_RE, '').trim();
     const dash = /^([^-\u2014\u2013]{1,48})\s*[-\u2014\u2013]\s*([^-\u2014\u2013]{1,32})$/.exec(cleanedMusic);
     if (dash) {
       // Douyin music bar is usually "歌名 - 歌手"; YouTube/Bilibili is "Artist - Title"
       const a = dash[1].trim(), b = dash[2].trim();
-      const isDouyinBar = site === 'douyin' || site === 'tiktok';
-      return {
-        title: isDouyinBar ? a : b,
-        artist: isDouyinBar ? b : a,
-        isLiveOrCover,
-        confidence: 'high',
-        via: 'music-bar',
-      };
+      if (generic(a) || generic(b)) return null;
+      const songFirst = site === 'douyin' || site === 'tiktok' || /^[♫♪🎵🎶]/u.test(rawMusic);
+      return result(songFirst ? a : b, 'music-bar', songFirst ? b : a);
     }
-    if (cleanedMusic.length >= 2 && cleanedMusic.length <= 36) {
-      return { title: cleanedMusic, artist: collectArtist(cleanedMusic), isLiveOrCover, confidence: 'medium', via: 'music-bar' };
+    if (cleanedMusic.length >= 2 && cleanedMusic.length <= 36 && !generic(cleanedMusic)) {
+      return result(cleanedMusic, 'music-bar', '', [], 'medium');
     }
   }
 
   // Strategy 3: Bilibili / YouTube "Artist - Song" title pattern (ignore generic Douyin page titles like "抖音-记录美好生活")
-  if (site === 'douyin' && GENERIC_DOUYIN_RE.test(rawTitle)) return null;
   const cleanedTitle = rawTitle
     .replace(SITE_SUFFIX_RE, '')
     .replace(SITE_PREFIX_RE, '')
@@ -469,33 +437,31 @@ export function extractSongFromBrowserContext(ctx = {}) {
   if (cleanedTitle && !GENERIC_DOUYIN_RE.test(cleanedTitle)) {
     const dash = /^([^-\u2014\u2013]{1,36})\s*[-\u2014\u2013]\s*([^-\u2014\u2013]{1,48})$/.exec(cleanedTitle);
     if (dash && !GENERIC_DOUYIN_RE.test(dash[1].trim()) && !GENERIC_DOUYIN_RE.test(dash[2].trim())) {
-      return { artist: dash[1].trim(), title: dash[2].trim(), extraTitles: [], isLiveOrCover, confidence: 'high', via: 'title-dash' };
+      return result(dash[2].trim(), 'title-dash', dash[1].trim());
     }
   }
 
   // Strategy 4: Douyin/Bilibili posts without 《》 that list explicit #artist and #song hashtags (e.g. "#汪苏泷 #埋葬冬天 #演唱会")
-  const rawTags = [...hashtags, ...[...combined.matchAll(/#([^\s#@《》【】，。！？,.!?]{2,20})/g)].map(m => m[1])]
-    .map(t => t.replace(/^#/, '').trim())
-    .filter((v, idx, arr) => v && arr.indexOf(v) === idx);
-  const cleanTags = rawTags.filter(t =>
+  const cleanTags = tags.filter(t =>
     t.length >= 2 && t.length <= 14 && !LIVE_COVER_RE.test(t) && !GENERIC_DOUYIN_RE.test(t) &&
     !/^(?:我的|今日|每日|热门|推荐|音乐|歌曲|好听|单曲循环|怀旧|经典|神级|开口|宝藏|追星|日常|搞笑|情感|文案|治愈|氛围感|华语乐坛|流行音乐|音乐分享|好歌推荐|听歌|唱歌|华语经典|宝藏歌手|音乐现场)$/.test(t)
   );
   if (cleanTags.length >= 2) {
-    // Usually first tag is artist (2-4 chars), second is song title — also return alternate order in candidateTags
+    // Treat hashtags as hints until a real synchronized lyric is found.
     return {
       title: cleanTags[1],
       artist: cleanTags[0],
-      extraTitles: [cleanTags[0]],
+      artists: [cleanTags[0]],
+      extraTitles: [],
       candidateTags: cleanTags.slice(0, 4),
       isLiveOrCover: true,
       confidence: 'low',
       via: 'hashtag',
     };
   }
-  const artistHint = collectArtist('');
+  const [artistHint] = artistsFor([]);
   if (artistHint) {
-    return { title: '', artist: artistHint, extraTitles: [], isLiveOrCover: true, confidence: 'hint', via: 'artist-only' };
+    return { title: '', artist: artistHint, artists: [artistHint], extraTitles: [], isLiveOrCover: true, confidence: 'hint', via: 'artist-only' };
   }
 
   return null;

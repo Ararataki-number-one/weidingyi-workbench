@@ -5,6 +5,8 @@ const HUB_BASE = 'http://127.0.0.1:4318/api/media/video-lyrics';
 let lastBadge = '';
 let lastState = null;
 let hubOfflineUntil = 0;
+let owner = null;
+let latestContext = 0;
 
 function setBadge(text, color = '#FF6B9D') {
   const key = `${text}|${color}`;
@@ -33,6 +35,7 @@ function updateBadgeFromState(state) {
 }
 
 async function callHub(subpath = '', method = 'GET', body = null) {
+  const request = subpath === '/context' ? ++latestContext : 0;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 3500);
   try {
@@ -44,6 +47,7 @@ async function callHub(subpath = '', method = 'GET', body = null) {
     const res = await fetch(HUB_BASE + subpath, init);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
+    if (request && request !== latestContext) return { ok: true, data };
     hubOfflineUntil = 0;
     if (subpath === '' || subpath === '/context' || subpath === '/select-song' || subpath === '/recognize') {
       lastState = data;
@@ -51,7 +55,7 @@ async function callHub(subpath = '', method = 'GET', body = null) {
     }
     return { ok: true, data };
   } catch (err) {
-    if (subpath === '/context') {
+    if (request && request === latestContext) {
       hubOfflineUntil = Date.now() + 3000;
       setBadge('');
     }
@@ -70,7 +74,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: false, backoff: true });
       return false;
     }
-    callHub('/context', 'POST', msg.payload || {}).then(sendResponse);
+    const payload = msg.payload || {};
+    const tab = sender.tab;
+    const otherTab = owner && tab && owner.id !== tab.id;
+    if ((payload.playing === false && (!owner || otherTab || payload.videoKey !== owner.key))
+        || (otherTab && !tab.active && Date.now() - owner.at < 1500)) {
+      sendResponse({ ok: true, ignored: true });
+      return false;
+    }
+    owner = payload.playing === false ? null : { id: tab?.id, key: payload.videoKey, at: Date.now() };
+    callHub('/context', 'POST', payload).then(sendResponse);
     return true;
   }
 

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Undef 视频歌词助手</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 320px;
+      background: #111216;
+      color: #F3F4F6;
+      font: 13px/1.45 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+      padding: 14px;
+    }
+    .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+    .brand img { width: 20px; height: 20px; border-radius: 5px; }
+    .pill { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: #1F222C; color: #9CA3AF; }
+    .pill.ok { background: rgba(16, 185, 129, 0.16); color: #34D399; }
+    .pill.err { background: rgba(239, 68, 68, 0.16); color: #F87171; }
+    .card {
+      background: #181A21;
+      border: 1px solid #262936;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .song { font-weight: 600; color: #F9FAFB; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: rgba(255, 107, 157, 0.15); color: #FF85B3; flex-shrink: 0; }
+    .line { font-size: 15px; font-weight: 600; color: #FF6B9D; margin: 4px 0; min-height: 22px; }
+    .next { font-size: 12px; color: #9CA3AF; min-height: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row { display: flex; gap: 6px; margin-top: 10px; }
+    button {
+      flex: 1;
+      border: 1px solid #2D3140;
+      background: #20232D;
+      color: #E5E7EB;
+      border-radius: 7px;
+      padding: 6px 8px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    button:hover { background: #2A2E3B; }
+    button.primary { background: #4F46E5; border-color: #6366F1; color: #FFF; font-weight: 600; }
+    button.primary:hover { background: #4338CA; }
+    .label { font-size: 11px; color: #9CA3AF; margin-bottom: 6px; }
+    .inputs { display: flex; gap: 6px; margin-bottom: 8px; }
+    input {
+      width: 100%;
+      background: #111216;
+      border: 1px solid #2D3140;
+      border-radius: 7px;
+      color: #F9FAFB;
+      padding: 6px 8px;
+      font-size: 12px;
+      outline: none;
+    }
+    input:focus { border-color: #6366F1; }
+    .hint { font-size: 11px; color: #9CA3AF; margin-top: 6px; min-height: 15px; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div class="brand"><img src="icons/icon32.png" alt="Undef">Undef 视频歌词</div>
+    <span id="hub-pill" class="pill">连接中…</span>
+  </div>
+
+  <div class="card">
+    <div class="meta">
+      <div id="song-title" class="song">等待视频播放…</div>
+      <span id="strategy-tag" class="tag">待机</span>
+    </div>
+    <div id="cur-line" class="line">打开抖音 / B 站 / YouTube 即可自动同步</div>
+    <div id="next-line" class="next"></div>
+    <div class="row">
+      <button id="btn-minus">-0.5s</button>
+      <button id="btn-plus">+0.5s</button>
+      <button id="btn-rec">重新识曲</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label">视频没写歌名？手动指定立即锁定官方歌词</div>
+    <div class="inputs">
+      <input id="in-title" type="text" placeholder="歌名（如：埋葬冬天）">
+      <input id="in-artist" type="text" placeholder="歌手（可选）" style="max-width: 105px;">
+    </div>
+    <button id="btn-select" class="primary" style="width: 100%;">锁定这首歌（现场拼音对齐）</button>
+    <div id="msg" class="hint"></div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

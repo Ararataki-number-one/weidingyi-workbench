@@ -210,7 +210,7 @@ jobs:
 
       # Keep both engine caches native-only. Always bundle the integrations
       # from the same checkout as the Hub, including on release-tag builds.
-      - name: Bundle and verify Island plugins
+      - name: Bundle and verify Island plugins and browser extension
         run: |
           $dir = 'desktop/src-tauri/engines/island/bundled-plugins'
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -223,6 +223,15 @@ jobs:
               throw "Bundled Island plugin $file is empty or differs from checkout"
             }
           }
+          $extDir = 'desktop/src-tauri/engines/browser-extension'
+          if (Test-Path -LiteralPath $extDir) { Remove-Item -LiteralPath $extDir -Recurse -Force }
+          Copy-Item -LiteralPath 'integrations/browser-extension' -Destination $extDir -Recurse -Force
+          foreach ($file in 'manifest.json','background.js','content.js','popup.html','popup.js','icons/icon32.png','icons/icon128.png') {
+            $target = Join-Path $extDir $file
+            if (!(Test-Path -LiteralPath $target -PathType Leaf) -or !(Get-Item -LiteralPath $target).Length) {
+              throw "Bundled browser extension file $file is missing or empty"
+            }
+          }
 
       - name: Package and verify both DeskBox QuickJS widgets
         run: |
@@ -230,7 +239,7 @@ jobs:
             $source = "integrations/deskbox/weidingyi-$id"
             $target = "desktop/src-tauri/engines/deskbox/weidingyi-$id.dbxwidget"
             $manifest = Get-Content "$source/manifest.json" -Raw | ConvertFrom-Json
-            if ($manifest.id -cne "weidingyi.$id" -or $manifest.version -cne '0.5.5') {
+            if ($manifest.id -cne "weidingyi.$id" -or $manifest.version -cne '0.5.6') {
               throw "Unexpected widget identity for $id"
             }
             Compress-Archive -LiteralPath "$source/manifest.json","$source/logic.js" -DestinationPath widget.zip -Force
@@ -290,7 +299,8 @@ jobs:
             'engines/island/bundled-plugins/weidingyi_island.lua','engines/island/bundled-plugins/weidingyi_peripherals.lua','engines/island/bundled-plugins/weidingyi_video_lyrics.lua','engines/island/LICENSE','engines/island/THIRD-PARTY-NOTICES.txt',
             'engines/deskbox/DeskBox.exe','engines/deskbox/deskbox_native.dll','engines/deskbox/deskbox_qjs.dll',
             'engines/deskbox/weidingyi-workbench.dbxwidget','engines/deskbox/weidingyi-telemetry.dbxwidget',
-            'engines/deskbox/LICENSE','engines/deskbox/LICENSING.md'
+            'engines/deskbox/LICENSE','engines/deskbox/LICENSING.md',
+            'engines/browser-extension/manifest.json','engines/browser-extension/background.js','engines/browser-extension/content.js','engines/browser-extension/popup.html','engines/browser-extension/popup.js'
           )
           $output = "$PWD/weidingyi-desktop-portable.zip"
           [IO.Compression.ZipFile]::CreateFromDirectory("$PWD/portable", $output)

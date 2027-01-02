@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from '../index.mjs';
 import { decodeSignature, encodeSignature, generateSignature } from '../adapters/shazam-fp.mjs';
 import { cleanAsrText, fuzzySnapToLrc } from '../adapters/asr-engine.mjs';
+import { alignRollingTextToLrc, extractSongFromBrowserContext, toPinyin } from '../adapters/pinyin-align.mjs';
 import { extractSongFromTitle, findLyricIndex, isVideoMedia, parseLrc } from '../adapters/video-lyrics.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -164,7 +165,7 @@ test('Hub video-lyrics endpoints sync recognized song offset, nudge timing, and 
 test('Video lyrics Island plugin declares valid v1 headers, settings, and runs cleanly in LuaJIT', t => {
   assert.match(plugin, /^@id\s+undef-video-lyrics\r?$/m);
   assert.match(plugin, /^@api\s+1\r?$/m);
-  assert.match(plugin, /^@version\s+0\.5\.5\r?$/m);
+  assert.match(plugin, /^@version\s+0\.5\.6\r?$/m);
   assert.match(plugin, /^@min_host\s+0\.4\.15\r?$/m);
   assert.doesNotMatch(plugin, /\b(?:loadstring|dofile|loadfile)\s*\(/);
   for (const key of ['accent', 'auto_recognize', 'compact_lyrics', 'show_translation']) {
@@ -250,4 +251,184 @@ test('Live-concert SenseVoice ASR fallback snaps noisy singing onto official Net
   const after = await (await fetch(base + 'media/video-lyrics')).json();
   assert.equal(after.track?.title, '巴赫旧约');
   assert.equal(after.currentLine, '窗外摇曳着紫色的风铃');
+});
+
+test('Pinyin aligner & browser context extractor handle real Douyin concerts and reject garbled noise', () => {
+  assert.equal(toPinyin('不是变成了缠绵'), 'bu shi bian cheng le chan mian');
+  assert.equal(toPinyin('埋葬冬天'), 'mai zang dong tian');
+
+  const c1 = extractSongFromBrowserContext({
+    site: 'douyin',
+    desc: '有种朝圣感的《曙光》 #汪苏泷 #汪苏泷明日世界 #汪苏泷杭州演唱会 day5',
+    author: '@蚊子下鸡蛋',
+  });
+  assert.deepEqual({ title: c1.title, artist: c1.artist, live: c1.isLiveOrCover }, { title: '曙光', artist: '汪苏泷', live: true });
+
+  const c2 = extractSongFromBrowserContext({
+    site: 'douyin',
+    desc: '钢琴版《巴赫旧约》 ❤️\n窗外摇曳着紫色的风铃 像你清脆在耳边的声音@汪苏泷 #汪苏泷演唱会 #巴赫旧约',
+    author: '@Silence时空涟漪',
+  });
+  assert.deepEqual({ title: c2.title, artist: c2.artist, live: c2.isLiveOrCover }, { title: '巴赫旧约', artist: '汪苏泷', live: true });
+
+  const c3 = extractSongFromBrowserContext({
+    site: 'douyin',
+    desc: '天冷了 适合听《埋葬冬天》 #汪苏泷 #我的追星现场 #汪苏泷明日世界 #汪苏泷青岛 #埋葬冬天',
+    author: '@栗栗不好惹',
+  });
+  assert.deepEqual({ title: c3.title, artist: c3.artist, live: c3.isLiveOrCover }, { title: '埋葬冬天', artist: '汪苏泷', live: true });
+
+  const mv = extractSongFromBrowserContext({
+    site: 'bilibili',
+    title: '【4K】周杰伦《晴天》官方MV - 哔哩哔哩',
+  });
+  assert.deepEqual({ title: mv.title, artist: mv.artist, live: mv.isLiveOrCover }, { title: '晴天', artist: '周杰伦', live: false });
+
+  const lrc = [
+    { time: 0, text: '作词 : 汪苏泷' },
+    { time: 20, text: '天冷了雪花飘落在窗前' },
+    { time: 25, text: '不是变成了缠绵' },
+    { time: 30, text: '就让我埋葬整个冬天' },
+  ];
+  // Real concert homophone error "不是变成了上面" locks cleanly onto official "不是变成了缠绵"
+  const hit = alignRollingTextToLrc('天冷了雪花飘落不是变成了上面', lrc, 1);
+  assert.ok(hit && hit.index === 2 && hit.line.text === '不是变成了缠绵' && hit.score >= 0.85);
+  // Short or garbled concert noise MUST be rejected (never falsely displayed!)
+  assert.equal(alignRollingTextToLrc('上面', lrc, 2), null);
+  assert.equal(alignRollingTextToLrc('回滴血曾与', lrc, 2), null);
+});
+
+test('Browser companion extension syncs Douyin live concert via Pinyin lock, MV via clock, CC via DOM, and enforces CORS scope', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'undef-browser-ext-'));
+  let streamCb = null;
+  let streamStopped = false;
+  let mockAsrOutput = '不是变成了上面';
+
+  const mockWorker = {
+    async capture() {
+      return { ok: true, startedAt: Date.now() - 800, endedAt: Date.now(), sampleRate: 16000, samples: 12800, rms: 0.2, pcmBase64: Buffer.alloc(25600).toString('base64') };
+    },
+    async startStream(_chunkMs, onChunk) {
+      streamCb = onChunk;
+      streamStopped = false;
+      return { ok: true, streaming: true };
+    },
+    async stopStream() {
+      streamCb = null;
+      streamStopped = true;
+      return { ok: true, streaming: false };
+    },
+    async readLiveCaptions() { return { ok: true, running: false, text: '' }; },
+    async controlLiveCaptions() { return { ok: true, running: false }; },
+    close() {},
+  };
+
+  const server = createServer({
+    dataDir: dir, codexHome: dir, antigravityHome: dir, background: false,
+    mockMedia: { nowPlaying: () => ({ available: false }), control: async () => ({ ok: true }) },
+    mockAudioWorker: mockWorker,
+    mockRecognize: async () => ({ matched: false }),
+    mockTranscribe: async () => mockAsrOutput,
+    mockFetchLyrics: async (title) => ({
+      source: 'netease',
+      lines: title === '晴天'
+        ? [{ time: 10, text: '故事的小黄花' }, { time: 20, text: '从出生那年就飘着' }, { time: 265, text: '刮风这天我试过握着你手' }]
+        : [{ time: 18, text: '天冷了雪花飘落在窗前' }, { time: 25, text: '不是变成了缠绵' }, { time: 30, text: '就让我埋葬整个冬天' }],
+    }),
+  });
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/';
+  const extOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
+
+  // 1. Extension Origin is strictly blocked on sensitive routes (/api/config)
+  const blocked = await fetch(base + 'config', { headers: { Origin: extOrigin } });
+  assert.equal(blocked.status, 403);
+
+  // 2. OPTIONS preflight succeeds on /api/media/video-lyrics/context for extension Origin
+  const preflight = await fetch(base + 'media/video-lyrics/context', {
+    method: 'OPTIONS',
+    headers: { Origin: extOrigin, 'Sec-Fetch-Site': 'cross-site' },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), extOrigin);
+
+  // 3. Douyin live concert POST loads official LRC immediately (anchored=false, zero garbled line!)
+  const douyinRes = await fetch(base + 'media/video-lyrics/context', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: extOrigin, 'Sec-Fetch-Site': 'cross-site' },
+    body: JSON.stringify({
+      site: 'douyin',
+      url: 'https://www.douyin.com/jingxuan?modal_id=7700908217732671423',
+      desc: '天冷了 适合听《埋葬冬天》 #汪苏泷 #我的追星现场 #埋葬冬天',
+      currentTime: 27, duration: 98, playing: true,
+    }),
+  });
+  assert.equal(douyinRes.status, 200);
+  const douyinState = await douyinRes.json();
+  assert.equal(douyinState.mode, 'lyrics');
+  assert.equal(douyinState.syncStrategy, 'pinyin-live');
+  assert.equal(douyinState.track.title, '埋葬冬天');
+  assert.equal(douyinState.track.artist, '汪苏泷');
+  assert.equal(douyinState.anchored, false);
+  assert.equal(douyinState.currentLine, ''); // Never displays wrong offset or garbled ASR before lock!
+  assert.ok(typeof streamCb === 'function');
+
+  // 4. Push 2 x 800ms streaming chunks (1.6s rolling buffer) -> Pinyin aligns "不是变成了上面" -> official "不是变成了缠绵"!
+  const chunkBuf = Buffer.alloc(12800 * 2).toString('base64');
+  const now = Date.now();
+  streamCb({ ok: true, startedAt: now - 1600, endedAt: now - 800, rms: 0.22, pcmBase64: chunkBuf });
+  streamCb({ ok: true, startedAt: now - 800, endedAt: now, rms: 0.24, pcmBase64: chunkBuf });
+  await new Promise(r => setTimeout(r, 80));
+  const locked = await (await fetch(base + 'media/video-lyrics')).json();
+  assert.equal(locked.anchored, true);
+  assert.equal(locked.currentLine, '不是变成了缠绵');
+  assert.equal(locked.nextLine, '就让我埋葬整个冬天');
+
+  // 5. Full studio MV on Bilibili uses exact browser-clock sync (stops WASAPI stream!)
+  const mvState = await (await fetch(base + 'media/video-lyrics/context', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: extOrigin },
+    body: JSON.stringify({
+      site: 'bilibili',
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      title: '周杰伦《晴天》官方MV - 哔哩哔哩',
+      currentTime: 22.5, duration: 269, playing: true,
+    }),
+  })).json();
+  assert.equal(mvState.mode, 'lyrics');
+  assert.equal(mvState.syncStrategy, 'browser-clock');
+  assert.equal(mvState.anchored, true);
+  assert.equal(mvState.currentLine, '从出生那年就飘着');
+  assert.equal(streamStopped, true);
+
+  // 6. Native verbatim CC subtitle on YouTube / Bilibili switches immediately to captions mode
+  const ccState = await (await fetch(base + 'media/video-lyrics/context', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: extOrigin },
+    body: JSON.stringify({
+      site: 'youtube',
+      url: 'https://www.youtube.com/watch?v=demo123',
+      title: 'Tech Talk Episode 1 - YouTube',
+      captionText: '欢迎来到今天的视频演示',
+      currentTime: 12, duration: 600, playing: true,
+    }),
+  })).json();
+  assert.equal(ccState.mode, 'captions');
+  assert.equal(ccState.syncStrategy, 'browser-cc');
+  assert.equal(ccState.caption, '欢迎来到今天的视频演示');
+
+  // 7. Manual song selection override from popup loads official LRC immediately
+  const manualState = await (await fetch(base + 'media/video-lyrics/select-song', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: extOrigin },
+    body: JSON.stringify({ title: '埋葬冬天', artist: '汪苏泷', liveMode: true }),
+  })).json();
+  assert.equal(manualState.mode, 'lyrics');
+  assert.equal(manualState.track.title, '埋葬冬天');
+  assert.equal(manualState.totalLines, 3);
 });

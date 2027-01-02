@@ -2,8 +2,8 @@
 ==IslandPlugin==
 @id          undef-video-lyrics
 @name        视频歌词
-@description 刷抖音、B 站等任意视频时自动通过系统内录听歌识曲并同步逐句歌词，支持 Win11 实时字幕兜底
-@version     0.5.5
+@description 配合浏览器扩展或系统内录，刷抖音/B站/YouTube秒出官方歌词，支持演唱会拼音锁句与原片字幕
+@version     0.5.6
 @author      Undef
 @api         1
 @min_host    0.4.15
@@ -209,13 +209,23 @@ local function build_view(s)
     local compact_text
     if mode == "listening" then
         compact_text = "视频识曲中…"
-    elseif mode == "lyrics" or mode == "asr" then
+    elseif mode == "lyrics" then
+        if cfg.compact_lyrics ~= false and line ~= "" then
+            compact_text = line
+        elseif title ~= "" and s.anchored == false then
+            compact_text = truncate_utf8(title, 10) .. " · 定位中…"
+        elseif title ~= "" then
+            compact_text = title
+        else
+            compact_text = "定位歌词中…"
+        end
+    elseif mode == "asr" then
         if cfg.compact_lyrics ~= false and line ~= "" then
             compact_text = line
         elseif title ~= "" then
             compact_text = title
         else
-            compact_text = mode == "asr" and "实时听歌中…" or "歌词同步中"
+            compact_text = "实时听歌中…"
         end
     elseif mode == "captions" and caption ~= "" then
         compact_text = caption
@@ -238,13 +248,16 @@ local function build_view(s)
     }
 
     local header_title
+    local strat = s.syncStrategy or ""
     if (mode == "lyrics" or mode == "asr") and title ~= "" then
-        local tag = mode == "asr" and " · 现场" or ""
-        header_title = artist ~= "" and (truncate_utf8(title, 16) .. " · " .. truncate_utf8(artist, 10) .. tag) or (truncate_utf8(title, 24) .. tag)
+        local tag = strat == "pinyin-live" and " · 现场拼音"
+            or strat == "browser-clock" and " · 精准同步"
+            or mode == "asr" and " · 现场" or ""
+        header_title = artist ~= "" and (truncate_utf8(title, 14) .. " · " .. truncate_utf8(artist, 8) .. tag) or (truncate_utf8(title, 20) .. tag)
     elseif mode == "asr" then
         header_title = "实时听写歌词 · SenseVoice"
     elseif mode == "captions" then
-        header_title = "视频实时字幕 · Win11"
+        header_title = strat == "browser-cc" and "原片实时字幕" or "视频实时字幕 · Win11"
     elseif mode == "listening" then
         header_title = "正在识别视频原曲…"
     else
@@ -252,6 +265,12 @@ local function build_view(s)
     end
 
     local body_rows = { spacing = 4, align = "center", frame = { w = "fill" } }
+    if mode == "lyrics" and s.anchored == false then
+        body_rows[#body_rows + 1] = ui.text("已加载官方歌词，正在听唱句精准定位（不会显示乱码）…", {
+            style = "caption",
+            color = accent,
+        })
+    end
     if (mode == "lyrics" or mode == "asr") and type(s.window) == "table" and #s.window > 0 then
         for i, row in ipairs(s.window) do
             if type(row) == "table" and type(row.text) == "string" and row.text ~= "" then
@@ -347,7 +366,7 @@ local function apply_state(data)
         return
     end
     local fast = data.mode == "lyrics" or data.mode == "asr" or data.mode == "captions" or data.mode == "listening"
-    reschedule(fast and 750 or 2000)
+    reschedule(fast and 500 or 2000)
     local accent = C.adaptive(cfg.accent or "#FF6B9D")
     data.hint = act and act.state.hint or ""
     if not act then

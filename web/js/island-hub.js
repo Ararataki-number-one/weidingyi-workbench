@@ -37,9 +37,9 @@ function pluginCard(p, config) {
   const videoLyrics = p.id === 'undef-video-lyrics';
   const name = peripherals ? 'Undef · 外设电量增强' : videoLyrics ? 'Undef · 视频歌词' : official ? 'Undef · AI 指挥岛' : p.name || p.id;
   const enabled = config ? config.plugins?.[p.id]?.enabled ?? p.enabled ?? true : null;
-  const version = p.version || (official ? '0.5.5' : '');
+  const version = p.version || (official ? '0.5.6' : '');
   const chipList = peripherals ? ['漫步者 HECATE', '迈从 MCHOSE', '2.4G HID', '蓝牙 5.0']
-    : videoLyrics ? ['听歌识曲', '现场实时听写', '网易云自动纠偏', 'Win11 实时字幕']
+    : videoLyrics ? ['Edge/Chrome 扩展', '现场拼音锁句', '原片 CC 字幕', '听歌识曲']
     : official ? ['双页卡片', '一键停任务', '剪贴板发 AI', '任务完成液态弹窗'] : tagList(p);
   return `<article class="hub-tile ${official ? 'official-tile' : ''}">
     <div class="hub-line"><span class="hub-glyph">${icon(peripherals ? 'pulse' : videoLyrics ? 'play' : official ? 'spark' : 'overview', 21)}</span>
@@ -212,7 +212,7 @@ export function islandHub(main) {
       <div class="hub-line wrap">${preferences('打开官方插件商店与偏好设置')}
         <button id="send-clip" class="action" title="将主机剪贴板文字发送给 Codex">${icon('codex')} 剪贴板发给 Codex</button>
         <button id="rec-video-lyrics" class="action" title="立即通过系统内录识别当前视频歌曲并同步歌词">${icon('play')} 视频听歌识曲</button>
-        ${desktop ? '' : '<small>启停与安装插件请使用桌面端</small>'}</div>
+        ${desktop ? `<button id="open-ext-dir" class="action" title="打开 Edge/Chrome 浏览器视频歌词扩展目录">${icon('open')} 浏览器歌词扩展</button>` : '<small>启停与安装插件请使用桌面端</small>'}</div>
     </section>
     <div class="row wrap"><h2>外观与行为</h2><div class="tools"><small id="island-save" role="status">读取配置中…</small>
       ${btn('sync-config', 'refresh', '同步配置')}</div></div>
@@ -311,6 +311,17 @@ export function islandHub(main) {
       button.disabled = false;
     }
   };
+  const openExtBtn = find('#open-ext-dir');
+  if (openExtBtn) {
+    openExtBtn.onclick = async () => {
+      try {
+        const res = await api('media/video-lyrics/open-extension', 'POST', {});
+        toast('已打开扩展目录：在 edge://extensions 开启开发者模式并加载此文件夹');
+      } catch (err) {
+        report(err);
+      }
+    };
+  }
   sync.onclick = load;
   search.oninput = renderStore;
   refresh.onclick = () => fetchStore(true);

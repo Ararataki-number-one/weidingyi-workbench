@@ -71,7 +71,7 @@ assert(preview_cb({ kind = "activity", channel = "lyrics" }).view.compact)
 -- Deliver lyrics payload
 assert(reply_cb)
 reply_cb({ status = 200, body = fixtures.lyrics })
-assert(poll_ms == 750)
+assert(poll_ms == 500)
 assert(act_view.active == true)
 assert(contains(act_view.compact, "我曾难自拔于世界之大"))
 assert(contains(act_view.expanded, "起风了"))

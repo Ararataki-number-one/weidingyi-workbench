@@ -1,4 +1,5 @@
 import { createServer as httpServer } from 'node:http';
+import { existsSync } from 'node:fs';
 import { readFile, realpath, readdir, open, lstat } from 'node:fs/promises';
 import { hostname, homedir, networkInterfaces } from 'node:os';
 import { createMediaAdapter } from './adapters/media.mjs';
@@ -91,20 +92,24 @@ function localNetwork() {
 
 // Check the destination as well as the peer. A browser on this PC also
 // reaches the Hub over loopback when a different website initiates a request.
-function checkOrigin(req, hosts, extraHost = null) {
+const EXTENSION_ORIGIN_RE = /^(?:chrome-extension|moz-extension|extension):\/\/[a-z0-9-]+$/i;
+
+function checkOrigin(req, hosts, extraHost = null, { allowExtension = false } = {}) {
   const host = req.headers.host?.toLowerCase();
   if (!host || /[\\/@\s?#]/.test(host)) fail(400, 'Invalid Host');
   let destination;
   try { destination = new URL('http://' + host); } catch { fail(400, 'Invalid Host'); }
   if (!hosts.has(destination.hostname) && (!extraHost || destination.hostname !== extraHost)) fail(403, 'Unknown Hub host');
   const origin = req.headers.origin;
-  if (origin) {
+  const isAllowedExt = Boolean(allowExtension && origin && EXTENSION_ORIGIN_RE.test(origin));
+  if (origin && !isAllowedExt) {
     let originUrl;
     try { originUrl = new URL(origin); } catch { fail(403, 'Invalid Origin'); }
     if (originUrl.host.toLowerCase() !== host) fail(403, 'Cross-origin requests are disabled');
   }
-  if (['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']) &&
+  if (!isAllowedExt && ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']) &&
       !(req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate')) fail(403, 'Cross-site request');
+  return isAllowedExt ? origin : '';
 }
 
 const localDate = d => [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'),
@@ -520,12 +525,25 @@ export function createServer(options = {}) {
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    checkOrigin(req, network.hosts, tunnel.getHostname());
     if (!/^\/(?!\/)/.test(req.url) || req.url.includes('\\')) fail(400, 'Invalid path');
     const url = new URL(req.url, 'http://localhost');
     const { pathname: path, searchParams: query } = url;
     const { method } = req;
     const access = auth.authenticate(req, url);
+    const isVideoLyricsRoute = path === '/api/media/video-lyrics' || path.startsWith('/api/media/video-lyrics/');
+    const extOrigin = checkOrigin(req, network.hosts, tunnel.getHostname(), {
+      allowExtension: access.local && isVideoLyricsRoute,
+    });
+    if (extOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', extOrigin);
+      res.setHeader('Vary', 'Origin');
+      if (method === 'OPTIONS') {
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.writeHead(204).end();
+        return;
+      }
+    }
     if (method === 'POST' && path === '/api/auth/login') {
       const { token } = await readBody(req);
       if (!auth.verify(token) && !access.explicit) fail(401, 'Invalid pairing token');
@@ -707,6 +725,22 @@ export function createServer(options = {}) {
         case '/api/media/control': return reply(await media.control(body));
         case '/api/media/video-lyrics/recognize':
           return reply(await videoLyrics.recognizeNow({ manual: true, durationMs: Number(body.durationMs) || 4500 }));
+        case '/api/media/video-lyrics/context':
+          if (!access.local) fail(403, 'Browser context is local only');
+          return reply(await videoLyrics.ingestBrowserContext(body));
+        case '/api/media/video-lyrics/select-song':
+          return reply(await videoLyrics.selectSong(body));
+        case '/api/media/video-lyrics/open-extension': {
+          if (!access.local) fail(403, 'Local only');
+          const candidates = [
+            join(root, 'engines', 'browser-extension'),
+            join(root, 'integrations', 'browser-extension'),
+          ];
+          const found = candidates.find(dir => existsSync(join(dir, 'manifest.json')));
+          if (!found) fail(404, '未找到浏览器扩展目录');
+          await deskbox.openInExplorer(found);
+          return reply({ ok: true, path: found });
+        }
         case '/api/media/video-lyrics/config':
           return reply(videoLyrics.updateConfig(body));
         case '/api/media/video-lyrics/captions':

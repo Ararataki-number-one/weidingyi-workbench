@@ -734,7 +734,7 @@ export function createServer(options = {}) {
         }
         case '/api/media/control': return reply(await media.control(body));
         case '/api/media/video-lyrics/recognize':
-          return reply(await videoLyrics.recognizeNow({ manual: true, durationMs: Number(body.durationMs) || 4500 }));
+          return reply(await videoLyrics.recognizeNow({ manual: true, durationMs: Number(body.durationMs) || 2600 }));
         case '/api/media/video-lyrics/context':
           if (!access.local) fail(403, 'Browser context is local only');
           return reply(await videoLyrics.ingestBrowserContext(body));

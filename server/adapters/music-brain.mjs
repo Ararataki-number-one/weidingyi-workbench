@@ -73,11 +73,11 @@ export function encodeWav16k(int16Samples) {
   return buf;
 }
 
-// Downsample 16kHz Int16 mono -> 8kHz Float32 mono for NetEase afp.wasm
-function int16ToFloat8k(int16Samples, maxSec = 3) {
-  const targetLen = Math.min(maxSec * 8000, Math.floor(int16Samples.length / 2));
-  const out = new Float32Array(targetLen);
-  for (let i = 0; i < targetLen; i++) {
+// Downsample 16kHz Int16 mono -> 8kHz Float32 mono (zero-padded to 3s when 2.0s <= dur < 3.0s for fast sub-3s AFP!)
+function int16ToFloat8k(int16Samples, minSec = 3, maxSec = 3) {
+  const srcLen = Math.min(maxSec * 8000, Math.floor(int16Samples.length / 2));
+  const out = new Float32Array(Math.max(minSec * 8000, srcLen));
+  for (let i = 0; i < srcLen; i++) {
     out[i] = (int16Samples[i * 2] + int16Samples[i * 2 + 1]) / 65536;
   }
   return out;
@@ -286,15 +286,15 @@ export function createMusicBrain({
     return afpInstalling;
   }
 
-  // Ear 1B: NetEase Cloud Music official audio fingerprint (best for Mandopop / Douyin / live tracks)
+  // Ear 1B: NetEase Cloud Music official audio fingerprint (works on >= 2.0s audio in ~0.4-0.6s!)
   async function recognizeNeteaseAfp(int16Samples) {
     if (mockAfp) return mockAfp(int16Samples);
-    if (!int16Samples || int16Samples.length < 16000 * 2.5) return { matched: false };
+    if (!int16Samples || int16Samples.length < 16000 * 2.0) return { matched: false };
     const encode = ensureAfpLoaded();
     if (!encode) return { matched: false };
     try {
-      const durSec = Math.min(4, Math.max(3, Math.floor(int16Samples.length / 16000)));
-      const f8k = int16ToFloat8k(int16Samples, durSec);
+      const durSec = Math.min(4, Math.max(3, Math.ceil(int16Samples.length / 16000)));
+      const f8k = int16ToFloat8k(int16Samples, 3, durSec);
       const fp = await encode(f8k);
       if (!fp) return { matched: false };
       const body = new URLSearchParams({

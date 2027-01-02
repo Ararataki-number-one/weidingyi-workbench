@@ -350,11 +350,13 @@ function cleanPiece(s) {
     .trim();
 }
 
+const FANDOM_OR_NOISE_TAG_RE = /^(?:我的|今日|每日|热门|推荐|音乐|歌曲|好听|单曲循环|怀旧|经典|神级|开口|宝藏|追星|日常|搞笑|情感|文案|治愈|氛围感|华语乐坛|流行音乐|音乐分享|好歌推荐|听歌|唱歌|华语经典|宝藏歌手|音乐现场|演出现场|嘉年华|完整版|谦友|小泷包|杰迷|歌迷|粉丝|后援会|应援|舞台|直拍|饭拍|造型|穿搭|路透|接机|花絮|幕后|二创|混剪|卡点|苏璞|老薛|周董|杰伦|天外来物|摩天大楼|大娱乐家|十万伏特|明日世界|时光机|巡演|安利|纯享版)$/i;
+
 function cleanArtistTag(tag) {
   let s = cleanPiece(tag).replace(/^[#@]+/, '');
   // Strip common concert/tour suffixes attached to artist hashtags, e.g. "#汪苏泷演唱会" or "#汪苏泷明日世界"
-  s = s.replace(/(?:演唱会|巡演|巡回演唱会|明日世界|十万伏特|大娱乐家|音乐节|现场|青岛|杭州|北京|上海|广州|深圳|成都|南京|武汉|重庆|长沙|厦门|苏州|西安|天津|live|official|官方).*$/i, '').trim();
-  if (!s || s.length > 18 || LIVE_COVER_RE.test(s) || /^(?:我的|今日|每日|热门|推荐|音乐|歌曲|好听|单曲循环|怀旧|经典|神级现场|开口跪|宝藏)/.test(s)) {
+  s = s.replace(/(?:演唱会|巡演|巡回演唱会|明日世界|十万伏特|大娱乐家|天外来物|摩天大楼|音乐节|现场|青岛|杭州|北京|上海|广州|深圳|成都|南京|武汉|重庆|长沙|厦门|苏州|西安|天津|live|official|官方).*$/i, '').trim();
+  if (!s || s.length > 18 || LIVE_COVER_RE.test(s) || FANDOM_OR_NOISE_TAG_RE.test(s) || /^(?:我的|今日|每日|热门|推荐|音乐|歌曲|好听|单曲循环|怀旧|经典|神级现场|开口跪|宝藏)/.test(s)) {
     return '';
   }
   return s;
@@ -454,7 +456,7 @@ export function extractSongFromBrowserContext(ctx = {}) {
   // Strategy 4: Douyin/Bilibili posts without 《》 that list explicit #artist and #song hashtags (e.g. "#汪苏泷 #埋葬冬天" or "#周杰伦广州演唱会 #发如雪")
   const cleanTags = tags.filter(t =>
     t.length >= 2 && t.length <= 14 && !LIVE_COVER_RE.test(t) && !GENERIC_DOUYIN_RE.test(t) && !generic(t) &&
-    !/^(?:我的|今日|每日|热门|推荐|音乐|歌曲|好听|单曲循环|怀旧|经典|神级|开口|宝藏|追星|日常|搞笑|情感|文案|治愈|氛围感|华语乐坛|流行音乐|音乐分享|好歌推荐|听歌|唱歌|华语经典|宝藏歌手|音乐现场|演出现场|嘉年华|完整版)$/.test(t)
+    !FANDOM_OR_NOISE_TAG_RE.test(t)
   );
   if (cleanTags.length >= 2) {
     // Treat hashtags as hints until a real synchronized lyric is found.
@@ -484,8 +486,10 @@ export function extractSongFromBrowserContext(ctx = {}) {
       via: 'hashtag',
     };
   }
-  if (artistHint) {
-    return { title: '', artist: artistHint, artists: [artistHint], extraTitles: [], isLiveOrCover: true, confidence: 'hint', via: 'artist-only' };
+  const [fallbackArtist] = artistsFor([]);
+  if (artistHint || fallbackArtist) {
+    const a = artistHint || fallbackArtist;
+    return { title: '', artist: a, artists: [a], extraTitles: [], isLiveOrCover: true, confidence: 'hint', via: 'artist-only' };
   }
 
   return null;

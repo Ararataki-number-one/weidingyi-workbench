@@ -7,12 +7,13 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { Worker } from 'node:worker_threads';
 
 const execFileAsync = promisify(execFile);
+const WORKER_URL = new URL('./asr-worker.mjs', import.meta.url);
 const MODEL_NAME = 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09';
 const MODEL_URL = `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${MODEL_NAME}.tar.bz2`;
 const STREAMING_MODEL = 'sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30';
@@ -180,13 +181,13 @@ export async function searchSongByLyric(text, { artistHint = '', fetchImpl = glo
 }
 
 export function createAsrEngine({ asrDir = defaultAsrDir(), mockTranscribe, mockStreamingSession } = {}) {
-  let sherpaMod = null;
-  let recognizer = null;       // SenseVoiceSmall offline (multilingual + UVR isolated vocals)
-  let onlineRec = null;        // Streaming Zipformer zh-2025 (~19ms per 200ms chunk + exact token timestamps!)
-  let denoiser = null;         // Streaming GTCRN (~14ms per 200ms chunk)
-  let uvrSeparator = null;     // UVR MDX-Net 2-stem vocal isolator
+  let worker = null;
+  let nextReqId = 1;
+  const inflight = new Map();
+  let workerStatus = { loaded: false, streamingLoaded: false, uvrLoaded: false };
   let installing = null;
   let installProgress = '';
+  let closed = false;
 
   function modelPaths() {
     const modelsRoot = join(asrDir, 'models');
@@ -235,160 +236,103 @@ export function createAsrEngine({ asrDir = defaultAsrDir(), mockTranscribe, mock
     return existsSync(p.nodeMod) && existsSync(p.gtcrnFile);
   }
 
-  function loadSherpa() {
-    if (sherpaMod) return sherpaMod;
-    const p = modelPaths();
-    if (!existsSync(p.nodeMod)) return null;
-    const req = createRequire(p.pkgJson);
-    sherpaMod = req('sherpa-onnx-node');
-    return sherpaMod;
+  function ensureWorker() {
+    if (closed || mockTranscribe) return null;
+    if (worker) return worker;
+    if (!isInstalled() && !isStreamingInstalled()) return null;
+    const w = new Worker(WORKER_URL, {
+      execArgv: [],
+      workerData: {
+        asrDir,
+        modelName: MODEL_NAME,
+        streamingModel: STREAMING_MODEL,
+        uvrFile: UVR_FILE,
+      },
+    });
+    w.on('message', msg => {
+      if (msg?.status) workerStatus = { ...workerStatus, ...msg.status };
+      const pending = inflight.get(msg?.id);
+      if (!pending) return;
+      inflight.delete(msg.id);
+      clearTimeout(pending.timer);
+      pending.resolve(msg);
+    });
+    w.on('exit', () => {
+      if (worker === w) {
+        worker = null;
+        workerStatus = { loaded: false, streamingLoaded: false, uvrLoaded: false };
+      }
+      for (const [, pending] of inflight) {
+        clearTimeout(pending.timer);
+        pending.resolve(null);
+      }
+      inflight.clear();
+    });
+    w.on('error', () => {});
+    w.unref?.();
+    worker = w;
+    return w;
+  }
+
+  function callWorker(payload, timeoutMs = 8000) {
+    const w = ensureWorker();
+    if (!w) return Promise.resolve(null);
+    const id = nextReqId++;
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        inflight.delete(id);
+        resolve(null);
+      }, timeoutMs);
+      timer.unref?.();
+      inflight.set(id, { resolve, timer });
+      try {
+        w.postMessage({ id, ...payload });
+      } catch {
+        clearTimeout(timer);
+        inflight.delete(id);
+        resolve(null);
+      }
+    });
   }
 
   function status() {
     return {
       installed: isInstalled(),
-      loaded: Boolean(recognizer || onlineRec || mockTranscribe),
+      loaded: Boolean(workerStatus.loaded || mockTranscribe),
       streamingInstalled: isStreamingInstalled(),
-      streamingLoaded: Boolean(onlineRec),
+      streamingLoaded: Boolean(workerStatus.streamingLoaded),
       denoiserInstalled: isDenoiserInstalled(),
       uvrInstalled: isUvrInstalled(),
-      uvrLoaded: Boolean(uvrSeparator),
+      uvrLoaded: Boolean(workerStatus.uvrLoaded),
       installing: Boolean(installing),
       progress: installProgress,
       model: isStreamingInstalled() ? STREAMING_MODEL : MODEL_NAME,
     };
   }
 
-  function ensureLoaded() {
-    if (mockTranscribe) return true;
-    if (recognizer) return true;
-    if (!isInstalled()) return false;
-    const sherpa = loadSherpa();
-    if (!sherpa) return false;
-    const p = modelPaths();
-    recognizer = new sherpa.OfflineRecognizer({
-      featConfig: { sampleRate: 16000, featureDim: 80 },
-      modelConfig: {
-        senseVoice: { model: p.modelFile, useInverseTextNormalization: 1 },
-        tokens: p.tokensFile,
-        numThreads: 4,
-        provider: 'cpu',
-        debug: 0,
-      },
-    });
-    return true;
-  }
-
-  function ensureStreamingLoaded() {
-    if (mockTranscribe) return false;
-    if (onlineRec) return true;
-    if (!isStreamingInstalled()) return false;
-    const sherpa = loadSherpa();
-    if (!sherpa?.OnlineRecognizer) return false;
-    const p = modelPaths();
-    onlineRec = new sherpa.OnlineRecognizer({
-      featConfig: { sampleRate: 16000, featureDim: 80 },
-      modelConfig: {
-        transducer: {
-          encoder: p.streamEncoder,
-          decoder: p.streamDecoder,
-          joiner: p.streamJoiner,
-        },
-        tokens: p.streamTokens,
-        numThreads: 4,
-        provider: 'cpu',
-        debug: 0,
-      },
-      decodingMethod: 'greedy_search',
-      enableEndpoint: 1,
-      rule1MinTrailingSilence: 2.0,
-      rule2MinTrailingSilence: 1.0,
-      rule3MinUtteranceLength: 14,
-    });
-    if (!denoiser && isDenoiserInstalled() && sherpa.OnlineSpeechDenoiser) {
-      try {
-        denoiser = new sherpa.OnlineSpeechDenoiser({
-          model: { gtcrn: { model: p.gtcrnFile }, numThreads: 2, debug: 0, provider: 'cpu' },
-        });
-      } catch { denoiser = null; }
-    }
-    return true;
-  }
-
-  function ensureUvrLoaded() {
-    if (mockTranscribe) return false;
-    if (uvrSeparator) return true;
-    if (!isUvrInstalled()) return false;
-    const sherpa = loadSherpa();
-    if (!sherpa?.OfflineSourceSeparation) return false;
-    const p = modelPaths();
-    uvrSeparator = new sherpa.OfflineSourceSeparation({
-      model: { uvr: { model: p.uvrFile }, numThreads: 4, debug: 0, provider: 'cpu' },
-    });
-    return true;
-  }
-
-  // Create a live incremental streaming session (~19ms per 200ms chunk with exact ms token timestamps!)
+  // Non-blocking Streaming Zipformer session (runs in worker_threads -> 0ms main-thread stall!)
   function createStreamingSession() {
     if (mockStreamingSession) return mockStreamingSession();
-    if (!ensureStreamingLoaded()) return null;
-    let stream = onlineRec.createStream();
-    let streamStartWallMs = 0;
-    let fedSamples = 0;
-    let lastText = '';
+    if (!isStreamingInstalled() || !ensureWorker()) return null;
+    let streamBusy = false;
 
     function reset(wallMs = Date.now()) {
-      stream = onlineRec.createStream();
-      if (denoiser) { try { denoiser.reset(); } catch {} }
-      streamStartWallMs = wallMs;
-      fedSamples = 0;
-      lastText = '';
+      const w = ensureWorker();
+      if (w) {
+        try { w.postMessage({ cmd: 'stream_reset', wallMs }); } catch {}
+      }
     }
 
     function acceptInt16(int16Samples, chunkEndedAtMs = Date.now()) {
-      if (!int16Samples?.length || !onlineRec) return null;
-      const chunkDurMs = (int16Samples.length / 16000) * 1000;
-      if (!streamStartWallMs) streamStartWallMs = chunkEndedAtMs - chunkDurMs;
-
-      let f32 = new Float32Array(int16Samples.length);
-      for (let i = 0; i < int16Samples.length; i++) f32[i] = int16Samples[i] / 32768;
-
-      if (denoiser) {
-        try {
-          const dn = denoiser.run({ samples: f32, sampleRate: 16000 });
-          if (dn?.samples?.length) f32 = dn.samples;
-        } catch {}
-      }
-
-      stream.acceptWaveform({ sampleRate: 16000, samples: f32 });
-      fedSamples += int16Samples.length;
-      while (onlineRec.isReady(stream)) onlineRec.decode(stream);
-
-      const res = onlineRec.getResult(stream);
-      const rawText = cleanAsrText(res?.text || '');
-      const tokens = Array.isArray(res?.tokens) ? res.tokens : [];
-      const timestamps = Array.isArray(res?.timestamps) ? res.timestamps : [];
-      const lastTokenSec = timestamps.length ? Number(timestamps[timestamps.length - 1]) : (fedSamples / 16000);
-      const lastTokenWallMs = streamStartWallMs + lastTokenSec * 1000;
-      const changed = rawText !== lastText;
-      lastText = rawText;
-
-      const out = {
-        text: rawText,
-        tokens,
-        timestamps,
-        changed,
-        streamStartWallMs,
-        lastTokenSec,
-        lastTokenWallMs,
-        fedSec: fedSamples / 16000,
-      };
-
-      // Prevent unbounded utterance drift by recycling stream cleanly on natural endpoint or after 14s
-      if (onlineRec.isEndpoint(stream) || fedSamples >= 16000 * 14) {
-        reset(chunkEndedAtMs);
-      }
-      return out;
+      if (!int16Samples?.length || closed) return Promise.resolve(null);
+      if (streamBusy) return Promise.resolve(null);
+      streamBusy = true;
+      // Copy slice so transfer doesn't detach caller's ring buffer
+      const copy = new Int16Array(int16Samples);
+      const timeout = workerStatus.streamingLoaded ? 2000 : 8000;
+      return callWorker({ cmd: 'stream_push', samples: copy, endedAt: chunkEndedAtMs }, timeout)
+        .then(msg => (msg?.ok ? msg.result : null))
+        .finally(() => { streamBusy = false; });
     }
 
     return { acceptInt16, reset };
@@ -397,27 +341,10 @@ export function createAsrEngine({ asrDir = defaultAsrDir(), mockTranscribe, mock
   async function transcribeInt16(int16Samples, { isolateVocals = false } = {}) {
     if (!int16Samples?.length) return '';
     if (mockTranscribe) return cleanAsrText(await mockTranscribe(int16Samples));
-    if (!ensureLoaded()) return '';
-    let samples = new Float32Array(int16Samples.length);
-    for (let i = 0; i < int16Samples.length; i++) samples[i] = int16Samples[i] / 32768;
-    let sampleRate = 16000;
-
-    // Optional UVR MDX-Net vocal separation strips concert drums/guitar/crowd cheering -> pure vocals!
-    if (isolateVocals && int16Samples.length >= 16000 && ensureUvrLoaded()) {
-      try {
-        const sep = uvrSeparator.process({ samples: [samples], sampleRate: 16000 });
-        if (sep?.stems?.[0]?.[0]?.length) {
-          samples = sep.stems[0][0];
-          sampleRate = sep.sampleRate || 44100;
-        }
-      } catch {}
-    }
-
-    const stream = recognizer.createStream();
-    stream.acceptWaveform({ sampleRate, samples });
-    recognizer.decode(stream);
-    const res = recognizer.getResult(stream);
-    return cleanAsrText(res?.text || '');
+    if (!isInstalled()) return '';
+    const copy = new Int16Array(int16Samples);
+    const msg = await callWorker({ cmd: 'transcribe', samples: copy, isolateVocals }, isolateVocals ? 9000 : 4000);
+    return msg?.ok ? cleanAsrText(msg.text || '') : '';
   }
 
   async function install({ proxy = '' } = {}) {
@@ -473,19 +400,23 @@ export function createAsrEngine({ asrDir = defaultAsrDir(), mockTranscribe, mock
   }
 
   function warmup() {
-    if (mockTranscribe) return false;
-    let ok = false;
-    try { if (isStreamingInstalled()) ok = ensureStreamingLoaded() || ok; } catch {}
-    try { if (isInstalled()) ok = ensureLoaded() || ok; } catch {}
-    try { if (isUvrInstalled()) ensureUvrLoaded(); } catch {}
-    return ok;
+    if (closed || mockTranscribe) return false;
+    if (!isInstalled() && !isStreamingInstalled()) return false;
+    callWorker({ cmd: 'warmup' }, 15_000).catch(() => {});
+    return true;
   }
 
   function close() {
-    recognizer = null;
-    onlineRec = null;
-    denoiser = null;
-    uvrSeparator = null;
+    closed = true;
+    const w = worker;
+    worker = null;
+    workerStatus = { loaded: false, streamingLoaded: false, uvrLoaded: false };
+    for (const [, pending] of inflight) {
+      clearTimeout(pending.timer);
+      pending.resolve(null);
+    }
+    inflight.clear();
+    if (w) w.terminate().catch(() => {});
   }
 
   return {

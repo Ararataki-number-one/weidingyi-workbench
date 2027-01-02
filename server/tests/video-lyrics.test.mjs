@@ -1194,3 +1194,25 @@ test('Zero-key Antigravity CLI Helium stream-json worker pre-warms, reads temp W
   assert.equal(hit.artist, '周杰伦');
   assert.equal(hit.currentLine, '红尘醉微醺的岁月');
 });
+
+test('Fandom hashtags (#谦友 / #苏璞) never hijack overlay and low-confidence tags wait for audio confirmation', async t => {
+  const xue = extractSongFromBrowserContext({ site: 'douyin', desc: '太好听了 #薛之谦 #谦友 #天外来物' });
+  assert.equal(xue?.title || '', '');
+  assert.equal(xue?.artist, '薛之谦');
+
+  const wang = extractSongFromBrowserContext({ site: 'douyin', desc: '现场封神 #汪苏泷 #苏璞 #十万伏特' });
+  assert.equal(wang?.title || '', '');
+  assert.equal(wang?.artist, '汪苏泷');
+
+  // Even a plausible #周杰伦 #简单爱 hashtag stays in silent rolling-discover until audio confirms it
+  const f = rollingFixture(t, {
+    mockFetchLyrics: async (title) => ({ source: 'qq', artist: '周杰伦', lines: timed(title === '简单爱' ? second : verse) }),
+  });
+  const init = await f.start('#周杰伦 #简单爱');
+  assert.equal(init.mode, 'listening');
+  assert.equal(init.track, null); // Never shows unconfirmed hashtag song before audio matches!
+  const confirmed = await f.feed(3, second[0]);
+  assert.equal(confirmed.mode, 'lyrics');
+  assert.equal(confirmed.track.title, '简单爱');
+  assert.equal(confirmed.anchored, true);
+});

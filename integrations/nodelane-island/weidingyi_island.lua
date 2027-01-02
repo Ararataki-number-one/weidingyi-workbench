@@ -2,7 +2,7 @@
 ==IslandPlugin==
 @id weidingyi-island
 @name Undef
-@version 0.5.3
+@version 0.5.4
 @api 1
 @min_host 0.4.15
 @description AI 会话、任务提醒与本机算力

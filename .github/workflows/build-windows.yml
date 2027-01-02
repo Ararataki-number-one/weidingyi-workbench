@@ -214,7 +214,7 @@ jobs:
         run: |
           $dir = 'desktop/src-tauri/engines/island/bundled-plugins'
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
-          foreach ($file in 'weidingyi_island.lua','weidingyi_peripherals.lua') {
+          foreach ($file in 'weidingyi_island.lua','weidingyi_peripherals.lua','weidingyi_video_lyrics.lua') {
             $source = "integrations/nodelane-island/$file"
             $target = Join-Path $dir $file
             Copy-Item -LiteralPath $source -Destination $target -Force
@@ -230,7 +230,7 @@ jobs:
             $source = "integrations/deskbox/weidingyi-$id"
             $target = "desktop/src-tauri/engines/deskbox/weidingyi-$id.dbxwidget"
             $manifest = Get-Content "$source/manifest.json" -Raw | ConvertFrom-Json
-            if ($manifest.id -cne "weidingyi.$id" -or $manifest.version -cne '0.5.3') {
+            if ($manifest.id -cne "weidingyi.$id" -or $manifest.version -cne '0.5.4') {
               throw "Unexpected widget identity for $id"
             }
             Compress-Archive -LiteralPath "$source/manifest.json","$source/logic.js" -DestinationPath widget.zip -Force
@@ -287,7 +287,7 @@ jobs:
             'weidingyi.exe','LICENSE','THIRD_PARTY_NOTICES.md','package.json','upstream-manifest.json',
             'server/index.mjs','web/index.html','web/js/native-bridge.js',
             'engines/island/island.exe','engines/island/island-preferences.exe','engines/island/lua51.dll',
-            'engines/island/bundled-plugins/weidingyi_island.lua','engines/island/bundled-plugins/weidingyi_peripherals.lua','engines/island/LICENSE','engines/island/THIRD-PARTY-NOTICES.txt',
+            'engines/island/bundled-plugins/weidingyi_island.lua','engines/island/bundled-plugins/weidingyi_peripherals.lua','engines/island/bundled-plugins/weidingyi_video_lyrics.lua','engines/island/LICENSE','engines/island/THIRD-PARTY-NOTICES.txt',
             'engines/deskbox/DeskBox.exe','engines/deskbox/deskbox_native.dll','engines/deskbox/deskbox_qjs.dll',
             'engines/deskbox/weidingyi-workbench.dbxwidget','engines/deskbox/weidingyi-telemetry.dbxwidget',
             'engines/deskbox/LICENSE','engines/deskbox/LICENSING.md'

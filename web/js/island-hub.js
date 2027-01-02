@@ -13,7 +13,7 @@ const behaviors = {
   maximized_hide: '窗口最大化时隐藏', screenshot_hide: '截图时隐藏',
 };
 const preferences = text => `<button class="action" data-native="preferences">${icon('open', 15)}${text}</button>`;
-const isOfficial = p => ['weidingyi-island', 'undef-island', 'undef-peripherals'].includes(p.id) || (p.bundled && /^Undef/i.test(p.name));
+const isOfficial = p => ['weidingyi-island', 'undef-island', 'undef-peripherals', 'undef-video-lyrics'].includes(p.id) || (p.bundled && /^Undef/i.test(p.name));
 const tagList = p => Array.isArray(p.tags) ? p.tags : String(p.tags || '').split(/[, ]+/).filter(Boolean);
 const tags = values => values.map(tag => `<span class="hub-chip">${esc(tag)}</span>`).join('');
 const toggle = (key, checked, label, plugin = '') =>
@@ -34,13 +34,15 @@ export function paintIsland() {
 function pluginCard(p, config) {
   const official = isOfficial(p);
   const peripherals = p.id === 'undef-peripherals';
-  const name = peripherals ? 'Undef · 外设电量增强' : official ? 'Undef · AI 指挥岛' : p.name || p.id;
+  const videoLyrics = p.id === 'undef-video-lyrics';
+  const name = peripherals ? 'Undef · 外设电量增强' : videoLyrics ? 'Undef · 视频歌词' : official ? 'Undef · AI 指挥岛' : p.name || p.id;
   const enabled = config ? config.plugins?.[p.id]?.enabled ?? p.enabled ?? true : null;
-  const version = p.version || (official ? '0.5.3' : '');
+  const version = p.version || (official ? '0.5.4' : '');
   const chipList = peripherals ? ['漫步者 HECATE', '迈从 MCHOSE', '2.4G HID', '蓝牙 5.0']
+    : videoLyrics ? ['听歌识曲', '同步 LRC 歌词', 'Win11 实时字幕', 'WASAPI 内录']
     : official ? ['双页卡片', '一键停任务', '剪贴板发 AI', '任务完成液态弹窗'] : tagList(p);
   return `<article class="hub-tile ${official ? 'official-tile' : ''}">
-    <div class="hub-line"><span class="hub-glyph">${icon(peripherals ? 'pulse' : official ? 'spark' : 'overview', 21)}</span>
+    <div class="hub-line"><span class="hub-glyph">${icon(peripherals ? 'pulse' : videoLyrics ? 'play' : official ? 'spark' : 'overview', 21)}</span>
       <div class="grow"><h3>${esc(name)}</h3><small>${[version && 'v' + version, p.author, p.bundled && '内置'].filter(Boolean).map(esc).join(' · ')}</small></div>
       ${config ? toggle('plugins', enabled, name, p.id) : ''}</div>
     ${p.description ? `<p>${esc(p.description)}</p>` : ''}
@@ -209,6 +211,7 @@ export function islandHub(main) {
       </div>
       <div class="hub-line wrap">${preferences('打开官方插件商店与偏好设置')}
         <button id="send-clip" class="action" title="将主机剪贴板文字发送给 Codex">${icon('codex')} 剪贴板发给 Codex</button>
+        <button id="rec-video-lyrics" class="action" title="立即通过系统内录识别当前视频歌曲并同步歌词">${icon('play')} 视频听歌识曲</button>
         ${desktop ? '' : '<small>启停与安装插件请使用桌面端</small>'}</div>
     </section>
     <div class="row wrap"><h2>外观与行为</h2><div class="tools"><small id="island-save" role="status">读取配置中…</small>
@@ -284,6 +287,22 @@ export function islandHub(main) {
         emit('sent', result || {});
         toast('已将主机剪贴板发给 Codex');
       });
+    } catch (err) {
+      report(err);
+    } finally {
+      button.disabled = false;
+    }
+  };
+  find('#rec-video-lyrics').onclick = async ({ currentTarget: button }) => {
+    button.disabled = true;
+    toast('正在系统内录 4.5 秒识曲…');
+    try {
+      const result = await api('media/video-lyrics/recognize', 'POST', {});
+      if (result?.track?.title) {
+        toast(`已识别：${result.track.title}${result.track.artist ? ' - ' + result.track.artist : ''}`);
+      } else {
+        toast(result?.error || '未识别到歌曲，可开启 Win11 实时字幕');
+      }
     } catch (err) {
       report(err);
     } finally {

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "weidingyi.telemetry",
   "name": "Undef · 算力与 7 日 Token",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "author": "Undef",
   "description": "今日用量、近 7 日累计 Token 与本机实时负载",
   "capabilities": ["http-and-rss-feeds", "script-sandbox"],

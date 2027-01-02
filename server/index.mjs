@@ -2,6 +2,7 @@ import { createServer as httpServer } from 'node:http';
 import { readFile, realpath, readdir, open, lstat } from 'node:fs/promises';
 import { hostname, homedir, networkInterfaces } from 'node:os';
 import { createMediaAdapter } from './adapters/media.mjs';
+import { createVideoLyricsAdapter } from './adapters/video-lyrics.mjs';
 import { createWeatherAdapter } from './adapters/weather.mjs';
 import { createUpdaterAdapter } from './adapters/updater.mjs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -236,6 +237,13 @@ export function createServer(options = {}) {
   const remote = createRemoteAdapter({ mockWorker: options.mockWorker, config, deskbox, db, getPort });
   const codex = createCodexAdapter({ ...options, config, db, emit });
   const media = createMediaAdapter(options);
+  const videoLyrics = createVideoLyricsAdapter({
+    media,
+    fetchImpl: options.fetchImpl,
+    mockAudioWorker: options.mockAudioWorker,
+    mockRecognize: options.mockRecognize,
+    mockFetchLyrics: options.mockFetchLyrics,
+  });
   const { weather } = createWeatherAdapter(options);
   const updater = createUpdaterAdapter({ ...options, emit });
   const usage7d = createUsageReader(options);
@@ -565,6 +573,7 @@ export function createServer(options = {}) {
           res.once('close', () => clients.delete(res));
           return;
         case '/api/media/now-playing': return reply(await media.nowPlaying());
+        case '/api/media/video-lyrics': return reply(await videoLyrics.getState());
         case '/api/weather': return reply(await weather(Object.fromEntries(query)));
         case '/api/ai/usage/7d': return reply(await usage7d());
         case '/api/native/island/state': return reply(await nativeIsland.getState());
@@ -693,6 +702,12 @@ export function createServer(options = {}) {
           return reply(await adapter.sendMessage({ prompt, cwd }));
         }
         case '/api/media/control': return reply(await media.control(body));
+        case '/api/media/video-lyrics/recognize':
+          return reply(await videoLyrics.recognizeNow({ manual: true, durationMs: Number(body.durationMs) || 4500 }));
+        case '/api/media/video-lyrics/config':
+          return reply(videoLyrics.updateConfig(body));
+        case '/api/media/video-lyrics/captions':
+          return reply(await videoLyrics.controlCaptions(body.action));
         case '/api/auth/regenerate':
           if (!access.local) fail(403, 'Regeneration is local only');
           auth.regenerate();
@@ -836,11 +851,12 @@ export function createServer(options = {}) {
     system.close();
     codex.close();
     antigravity.close();
+    videoLyrics.close();
     feedDb?.close();
     db.close();
   });
   server.hub = { config, db, auth, codex, antigravity, deskbox, nativeIsland, nativeDeskbox,
-    system, remote, upstream, tunnel, meshcentral };
+    system, remote, upstream, tunnel, meshcentral, videoLyrics };
   return server;
 }
 

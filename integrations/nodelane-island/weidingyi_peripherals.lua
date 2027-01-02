@@ -3,7 +3,7 @@
 @id          undef-peripherals
 @name        外设电量增强
 @description 漫步者 HECATE 鼠标（2.4G/有线）与迈从 MCHOSE 键盘（2.4G/蓝牙）等无线外设电量监控，支持自定义设备名、低电提醒与手动刷新
-@version     0.5.3
+@version     0.5.4
 @author      Undef
 @api         1
 @min_host    0.4.15

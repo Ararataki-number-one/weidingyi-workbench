@@ -11,7 +11,7 @@ android {
         minSdk = 28
         targetSdk = 35
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = System.getenv("GITHUB_REF_NAME")?.takeIf { it.startsWith("v") }?.drop(1) ?: "0.5.3"
+        versionName = System.getenv("GITHUB_REF_NAME")?.takeIf { it.startsWith("v") }?.drop(1) ?: "0.5.4"
     }
     buildFeatures { compose = true; buildConfig = true }
     val signingFile = System.getenv("SIGNING_FILE")

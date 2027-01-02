@@ -94,7 +94,8 @@ try {
   $volume = [Audio]::Level(-1)
 } catch {}
 @{available=$true; playing=$playing; title=[string]$properties.Title; artist=[string]$properties.Artist
-  album=[string]$properties.AlbumTitle; positionSec=[Math]::Max(0.0,[Math]::Min($duration,$pos))
+  album=[string]$properties.AlbumTitle; appId=[string]$session.SourceAppUserModelId
+  positionSec=[Math]::Max(0.0,[Math]::Min($duration,$pos))
   durationSec=$duration; volume=$volume; coverBase64=$cover; coverMime=[string]$stream.ContentType
 } | ConvertTo-Json -Compress
 `;

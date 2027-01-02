@@ -13,7 +13,7 @@ const library = 'desktop/src-tauri/engines/island/lua51.dll';
 test('Island plugin uses the managed activity channel and existing workbench hash routes', () => {
   assert.match(plugin, /^@id weidingyi-island\r?$/m);
   assert.match(plugin, /^@api 1\r?$/m);
-  assert.match(plugin, /^@version 0\.5\.3\r?$/m);
+  assert.match(plugin, /^@version 0\.5\.4\r?$/m);
   assert.match(plugin, /^@min_host 0\.4\.15\r?$/m);
   for (const [key, label] of [['show_sessions', '展开卡显示活跃会话'],
     ['alert_on_finish', 'AI 任务完成/异常时弹出灵动岛提醒']]) {

@@ -93,33 +93,73 @@ export async function searchSongByLyric(text, { artistHint = '', fetchImpl = glo
   // Require enough syllables so we don't match random common phrases
   if (chars.length < 5) return null;
   const query = [cleaned.slice(0, 36), String(artistHint || '').trim()].filter(Boolean).join(' ');
-  try {
-    const res = await fetchImpl('https://music.163.com/api/search/get', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Referer: 'https://music.163.com/',
-        'User-Agent': 'Mozilla/5.0',
-        Cookie: 'appver=1.5.0.75771',
-      },
-      body: new URLSearchParams({ s: query, type: '1006', limit: '5', offset: '0' }).toString(),
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const songs = Array.isArray(data?.result?.songs) ? data.result.songs : [];
-    if (!songs.length) return null;
-    const hint = normChars(artistHint);
-    const chosen = (hint && songs.find(s => normChars((s.artists || []).map(a => a.name).join('')).includes(hint))) || songs[0];
-    if (!chosen?.id || !chosen?.name) return null;
-    return {
-      neteaseId: String(chosen.id),
-      title: String(chosen.name).trim(),
-      artist: (chosen.artists || []).map(a => a.name).filter(Boolean).join(' / '),
-    };
-  } catch {
-    return null;
-  }
+  const hint = normChars(artistHint);
+
+  const searchNetease = async () => {
+    try {
+      const res = await fetchImpl('https://music.163.com/api/search/get', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Referer: 'https://music.163.com/',
+          'User-Agent': 'Mozilla/5.0',
+          Cookie: 'appver=1.5.0.75771',
+        },
+        body: new URLSearchParams({ s: query, type: '1006', limit: '5', offset: '0' }).toString(),
+        signal: AbortSignal.timeout(3200),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const songs = Array.isArray(data?.result?.songs) ? data.result.songs : [];
+      if (!songs.length) return null;
+      const chosen = (hint && songs.find(s => normChars((s.artists || []).map(a => a.name).join('')).includes(hint))) || songs[0];
+      if (!chosen?.id || !chosen?.name) return null;
+      const artist = (chosen.artists || []).map(a => a.name).filter(Boolean).join(' / ');
+      return {
+        source: 'netease',
+        neteaseId: String(chosen.id),
+        title: String(chosen.name).trim(),
+        artist,
+        artistMatch: Boolean(hint && normChars(artist).includes(hint)),
+      };
+    } catch { return null; }
+  };
+
+  const searchQq = async () => {
+    try {
+      const res = await fetchImpl('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Referer: 'https://y.qq.com/', 'User-Agent': 'Mozilla/5.0' },
+        body: JSON.stringify({
+          comm: { ct: '19', cv: '1859', uin: '0' },
+          req: {
+            method: 'DoSearchForQQMusicDesktop',
+            module: 'music.search.SearchCgiService',
+            param: { grp: 1, num_per_page: 5, page_num: 1, query, search_type: 7 },
+          },
+        }),
+        signal: AbortSignal.timeout(3200),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const list = data?.req?.data?.body?.song?.list || [];
+      if (!list.length) return null;
+      const chosen = (hint && list.find(s => normChars((s.singer || []).map(a => a.name).join('')).includes(hint))) || list[0];
+      if (!chosen?.name) return null;
+      const artist = (chosen.singer || []).map(a => a.name).filter(Boolean).join(' / ');
+      return {
+        source: 'qq',
+        songmid: String(chosen.mid || ''),
+        title: String(chosen.name).trim(),
+        artist,
+        artistMatch: Boolean(hint && normChars(artist).includes(hint)),
+      };
+    } catch { return null; }
+  };
+
+  const [ne, qq] = await Promise.all([searchNetease(), searchQq()]);
+  if (qq && ne) return qq.artistMatch && !ne.artistMatch ? qq : ne;
+  return ne || qq || null;
 }
 
 export function createAsrEngine({ asrDir = defaultAsrDir(), mockTranscribe } = {}) {

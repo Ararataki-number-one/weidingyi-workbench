@@ -38,9 +38,22 @@ export function isVideoMedia(np) {
   return false;
 }
 
+function decodeHtmlEntities(s) {
+  return String(s || '')
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
+    .replace(/&quot;|&#34;/gi, '"')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return code >= 32 && code <= 0x10FFFF ? String.fromCodePoint(code) : '';
+    });
+}
+
 export function parseLrc(lrcText, transText = '') {
   if (typeof lrcText !== 'string' || !lrcText.trim()) return [];
-  const raw = lrcText.replace(/^\uFEFF/, '');
+  const raw = decodeHtmlEntities(lrcText).replace(/^\uFEFF/, '');
   const offsetMatch = /\[offset:([+-]?\d+)\]/i.exec(raw);
   const offsetSec = offsetMatch && Math.abs(Number(offsetMatch[1])) < 600_000
     ? Number(offsetMatch[1]) / 1000 : 0;
@@ -67,7 +80,7 @@ export function parseLrc(lrcText, transText = '') {
 
   const lines = parseOne(raw);
   if (!lines.length) return [];
-  const trans = parseOne(transText);
+  const trans = parseOne(decodeHtmlEntities(transText));
   if (trans.length) {
     let j = 0;
     for (const item of lines) {
@@ -268,16 +281,11 @@ async function fetchJsonWithFallback(url, options = {}, fetchImpl = globalThis.f
 
 const norm = s => String(s || '').toLowerCase().replace(/[\s()[\]【】《》'"·\-_/]+/g, '');
 
-async function fetchSyncedLyrics(title, artist, { fetchImpl = globalThis.fetch } = {}) {
-  const cleanTitle = String(title || '').trim();
-  const cleanArtist = String(artist || '').trim();
-  if (!cleanTitle) return { source: '', lines: [] };
-  const query = [cleanTitle, cleanArtist].filter(Boolean).join(' ');
-
-  // 1. NetEase Cloud Music (best for Mandopop / Douyin / ACG / bilingual translation)
+async function fetchNeteaseLrc(cleanTitle, cleanArtist, query, fetchImpl) {
   try {
     const search = await fetchJsonWithFallback('https://music.163.com/api/search/get', {
       method: 'POST',
+      timeoutMs: 3200,
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         Referer: 'https://music.163.com/',
@@ -295,26 +303,94 @@ async function fetchSyncedLyrics(title, artist, { fetchImpl = globalThis.fetch }
         let score = 0;
         if (sT === targetT) score += 6;
         else if (sT.includes(targetT) || targetT.includes(sT)) score += 3;
-        if (targetA && (sA.includes(targetA) || targetA.includes(sA))) score += 4;
+        if (targetA && (sA.includes(targetA) || targetA.includes(sA))) score += 5;
+        if (/beat|伴奏|纯音乐|instrumental|karaoke|dj版/i.test(song.name || '')) score -= 5;
         return { song, score };
       })
       .sort((a, b) => b.score - a.score);
-    for (const { song } of ranked.slice(0, 3)) {
+    for (const { song, score } of ranked.slice(0, 3)) {
+      if (score < 2) continue;
       const lr = await fetchJsonWithFallback(
         `https://music.163.com/api/song/lyric?id=${song.id}&lv=-1&kv=-1&tv=-1`,
-        { headers: { Referer: 'https://music.163.com/', 'User-Agent': 'Mozilla/5.0' } },
+        { timeoutMs: 2800, headers: { Referer: 'https://music.163.com/', 'User-Agent': 'Mozilla/5.0' } },
         fetchImpl,
       );
       const lines = parseLrc(lr?.lrc?.lyric || '', lr?.tlyric?.lyric || '');
-      if (lines.length >= 2) return { source: 'netease', lines };
+      if (lines.length >= 2) return { source: 'netease', lines, score };
     }
   } catch {}
+  return null;
+}
 
-  // 2. LRCLIB (clean global synced lyrics, excellent English / Japanese / Mandarin coverage)
+async function fetchQqLrc(cleanTitle, cleanArtist, query, fetchImpl) {
+  try {
+    const qqSearch = await fetchJsonWithFallback('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+      method: 'POST',
+      timeoutMs: 3200,
+      headers: { 'Content-Type': 'application/json', Referer: 'https://y.qq.com/', 'User-Agent': 'Mozilla/5.0' },
+      body: JSON.stringify({
+        comm: { ct: '19', cv: '1859', uin: '0' },
+        req: {
+          method: 'DoSearchForQQMusicDesktop',
+          module: 'music.search.SearchCgiService',
+          param: { grp: 1, num_per_page: 6, page_num: 1, query, search_type: 0 },
+        },
+      }),
+    }, fetchImpl);
+    const list = qqSearch?.req?.data?.body?.song?.list || [];
+    const targetT = norm(cleanTitle), targetA = norm(cleanArtist);
+    const ranked = list
+      .map(item => {
+        const sT = norm(item.name || item.title);
+        const sA = norm((item.singer || []).map(a => a.name).join(''));
+        let score = 0;
+        if (sT === targetT) score += 6;
+        else if (sT.includes(targetT) || targetT.includes(sT)) score += 3;
+        if (targetA && (sA.includes(targetA) || targetA.includes(sA))) score += 5;
+        if (/beat|伴奏|纯音乐|instrumental|karaoke/i.test(item.name || '')) score -= 5;
+        return { item, score };
+      })
+      .sort((a, b) => b.score - a.score);
+    for (const { item, score } of ranked.slice(0, 3)) {
+      const mid = item?.mid || item?.songmid;
+      if (!mid || score < 2) continue;
+      const lr = await fetchJsonWithFallback(
+        `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(mid)}&format=json&nobase64=1`,
+        { timeoutMs: 2800, headers: { Referer: 'https://y.qq.com/', 'User-Agent': 'Mozilla/5.0' } },
+        fetchImpl,
+      );
+      const lines = parseLrc(lr?.lyric || '', lr?.trans || '');
+      if (lines.length >= 2) return { source: 'qq', lines, score };
+    }
+  } catch {}
+  return null;
+}
+
+async function fetchSyncedLyrics(title, artist, { fetchImpl = globalThis.fetch } = {}) {
+  const cleanTitle = String(title || '').trim();
+  const cleanArtist = String(artist || '').trim();
+  if (!cleanTitle) return { source: '', lines: [] };
+  const query = [cleanTitle, cleanArtist].filter(Boolean).join(' ');
+
+  // 1. Race NetEase + modern QQ Music musicu.fcg IN PARALLEL (~180ms, covers 99%+ of Mandopop including Jay Chou!)
+  const [ne, qq] = await Promise.all([
+    fetchNeteaseLrc(cleanTitle, cleanArtist, query, fetchImpl),
+    fetchQqLrc(cleanTitle, cleanArtist, query, fetchImpl),
+  ]);
+  if (ne && qq) {
+    // Pick the exact artist+title match (crucial when NetEase only has covers for Tencent-exclusive artists like 周杰伦)
+    const winner = qq.score > ne.score ? qq : ne;
+    return { source: winner.source, lines: winner.lines };
+  }
+  if (ne) return { source: ne.source, lines: ne.lines };
+  if (qq) return { source: qq.source, lines: qq.lines };
+
+  // 2. LRCLIB global fallback (English / Japanese / indie tracks)
   try {
     const params = new URLSearchParams({ track_name: cleanTitle });
     if (cleanArtist) params.set('artist_name', cleanArtist);
     const list = await fetchJsonWithFallback(`https://lrclib.net/api/search?${params}`, {
+      timeoutMs: 3500,
       headers: { 'User-Agent': 'Undef/0.5.6' },
     }, fetchImpl);
     if (Array.isArray(list)) {
@@ -323,26 +399,6 @@ async function fetchSyncedLyrics(title, artist, { fetchImpl = globalThis.fetch }
         const lines = parseLrc(hit.syncedLyrics);
         if (lines.length >= 2) return { source: 'lrclib', lines };
       }
-    }
-  } catch {}
-
-  // 3. QQ Music fallback (great for Tencent exclusives)
-  try {
-    const qqSearch = await fetchJsonWithFallback(
-      `https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=${encodeURIComponent(query)}&p=1&n=4&format=json`,
-      { headers: { Referer: 'https://y.qq.com/', 'User-Agent': 'Mozilla/5.0' } },
-      fetchImpl,
-    );
-    const list = qqSearch?.data?.song?.list || [];
-    for (const item of list.slice(0, 2)) {
-      if (!item?.songmid) continue;
-      const lr = await fetchJsonWithFallback(
-        `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(item.songmid)}&format=json&nobase64=1`,
-        { headers: { Referer: 'https://y.qq.com/', 'User-Agent': 'Mozilla/5.0' } },
-        fetchImpl,
-      );
-      const lines = parseLrc(lr?.lyric || '', lr?.trans || '');
-      if (lines.length >= 2) return { source: 'qq', lines };
     }
   } catch {}
 

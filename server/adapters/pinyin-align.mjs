@@ -267,7 +267,7 @@ export function phoneticWindowScore(asrTokens, lineTokens) {
 }
 
 // Align a rolling 3-4s ASR transcript to official LRC lines, returning the single best active line.
-// Favors forward progression + matches near the NEWEST end of the rolling audio window!
+// Handles multi-clause lines ("还记得那一年 牵你手逛海边"), favors forward progression, and computes exact completion ratio!
 export function alignRollingTextToLrc(asrText, lrcLines, currentIdx = -1) {
   const asrTokens = tokenizePhonetic(asrText);
   // Reject ultra-short 1-2 char hallucinations ("上面", "嗯啊") so concert interludes never false-jump
@@ -280,7 +280,28 @@ export function alignRollingTextToLrc(asrText, lrcLines, currentIdx = -1) {
     const lineTokens = item._phonetic || (item._phonetic = tokenizePhonetic(item.text));
     if (lineTokens.length < 2) continue;
 
-    const res = phoneticWindowScore(asrTokens, lineTokens);
+    let res = phoneticWindowScore(asrTokens, lineTokens);
+    let completion = lineTokens.length ? Math.min(1, res.matched / lineTokens.length) : 1;
+
+    // Multi-clause NetEase lines (e.g. "还记得那一年 牵你手逛海边"): also score each clause independently
+    // so singing the first or second half cleanly locks without being penalized by the un-sung half!
+    if (lineTokens.length >= 9 && /[\s,，、；;]/.test(item.text)) {
+      const clauses = item._clauses || (item._clauses = item.text
+        .split(/[\s,，、；;]+/)
+        .map(part => tokenizePhonetic(part))
+        .filter(toks => toks.length >= 3));
+      for (let ci = 0; ci < clauses.length; ci++) {
+        const cToks = clauses[ci];
+        const cr = phoneticWindowScore(asrTokens, cToks);
+        if (cr.matched >= 3 && cr.score > res.score + 0.04) {
+          res = cr;
+          completion = clauses.length > 1
+            ? Math.min(1, (ci + Math.min(1, cr.matched / cToks.length)) / clauses.length)
+            : Math.min(1, cr.matched / cToks.length);
+        }
+      }
+    }
+
     // Require at least 3 matched syllables (or 100% of a 2-char lyric line with >= 0.85 score)
     if (res.matched < 3 && !(lineTokens.length === 2 && res.matched === 2 && res.score >= 0.85)) continue;
 
@@ -288,13 +309,16 @@ export function alignRollingTextToLrc(asrText, lrcLines, currentIdx = -1) {
     const isNearForward = currentIdx >= 0 && i > currentIdx + 6 && i <= currentIdx + 12;
     const isRecentBackward = currentIdx >= 0 && i >= Math.max(0, currentIdx - 1) && i < currentIdx;
 
-    // Bonus for lines ending near the newest edge of the 4s rolling window (what's being sung RIGHT NOW)
-    const recencyBonus = res.endRatio >= 0.65 ? 0.08 * res.endRatio : 0;
-    const seqBonus = isForwardWindow ? 0.11 : isNearForward ? 0.04 : isRecentBackward ? 0.03 : 0;
-    const ranked = res.score + recencyBonus + seqBonus;
+    // Bonus for lines ending near the newest edge of the rolling window (what's being sung RIGHT NOW)
+    const recencyBonus = res.endRatio >= 0.60 ? 0.09 * res.endRatio : 0;
+    const seqBonus = isForwardWindow ? 0.12 : isNearForward ? 0.05 : isRecentBackward ? 0.03 : 0;
+    const lenBonus = res.matched >= 5 ? 0.04 : 0;
+    const ranked = res.score + recencyBonus + seqBonus + lenBonus;
 
-    // Stricter raw threshold for cold/global jumps so chorus #1 doesn't falsely jump to chorus #2
-    const minRaw = isForwardWindow ? 0.46 : 0.58;
+    // Adaptive confidence threshold: slightly looser when >=4 syllables align cleanly so noisy live concerts lock fast
+    const minRaw = isForwardWindow
+      ? (res.matched >= 4 ? 0.42 : 0.48)
+      : (res.matched >= 5 ? 0.49 : res.matched >= 4 ? 0.53 : 0.60);
     if (res.score < minRaw) continue;
 
     if (!best || ranked > best.ranked) {
@@ -304,6 +328,7 @@ export function alignRollingTextToLrc(asrText, lrcLines, currentIdx = -1) {
         score: res.score,
         ranked: Number(ranked.toFixed(4)),
         matched: res.matched,
+        completion: Number(completion.toFixed(2)),
         endRatio: Number(res.endRatio.toFixed(2)),
       };
     }
@@ -313,7 +338,8 @@ export function alignRollingTextToLrc(asrText, lrcLines, currentIdx = -1) {
 
 const LIVE_COVER_RE = /演唱会|现场|live|翻唱|钢琴版|吉他版|清唱|改编|cover|追星|直拍|饭拍|巡演|音乐节|合唱|dj|remix|变速|剪辑|弹唱|纯享|合集|第\d+集|前奏|副歌|高能|伴奏|卡拉ok|acoustic|unplugged|fancam|concert|tour|day\s*\d/i;
 const SITE_SUFFIX_RE = /\s*[-_|–—]\s*(?:哔哩哔哩|bilibili|youtube|抖音.*|西瓜视频|腾讯视频|爱奇艺|优酷|music\.163|qq音乐).*$/i;
-const GENERIC_DOUYIN_RE = /^(?:抖音精选电脑版|抖音|douyin|tiktok|哔哩哔哩|bilibili|youtube|推荐|精选|首页|搜索|发现)$/i;
+const SITE_PREFIX_RE = /^(?:抖音|douyin|tiktok|哔哩哔哩|bilibili|youtube)\s*[-_|–—·]\s*/i;
+const GENERIC_DOUYIN_RE = /^(?:抖音.*|记录美好生活|抖音精选.*|douyin.*|tiktok.*|哔哩哔哩.*|bilibili.*|youtube|推荐|精选|首页|搜索|发现)$/i;
 const ORIGINAL_SOUND_RE = /创作的原声|的原声|原声\s*[-–—]?$/;
 
 function cleanPiece(s) {
@@ -383,12 +409,13 @@ export function extractSongFromBrowserContext(ctx = {}) {
     return '';
   };
 
-  // Strategy 1: Explicit 《歌名》 in desc / title / musicTitle (95% of Chinese music videos!)
-  const quoted = /《([^》]{1,40})》/.exec(rawDesc)
-    || /《([^》]{1,40})》/.exec(rawTitle)
-    || /《([^》]{1,40})》/.exec(rawMusic);
-  if (quoted) {
-    const title = quoted[1].trim();
+  // Strategy 1: Explicit 《歌名》 in desc / title / musicTitle (95% of Chinese music videos, including medleys 《淘汰》《简单爱》!)
+  const quotedSource = [rawDesc, rawTitle, rawMusic].filter(Boolean).join(' ');
+  const allQuoted = [...quotedSource.matchAll(/《([^》]{1,40})》/g)]
+    .map(m => m[1].trim())
+    .filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+  if (allQuoted.length) {
+    const title = allQuoted[0];
     let artist = collectArtist(title);
     if (!artist) {
       // Check text right before 《title》 in Bilibili/YouTube titles (e.g. "周杰伦《晴天》官方MV")
@@ -398,7 +425,14 @@ export function extractSongFromBrowserContext(ctx = {}) {
         artist = before;
       }
     }
-    return { title, artist, isLiveOrCover, confidence: 'high', via: 'quoted' };
+    return {
+      title,
+      artist,
+      extraTitles: allQuoted.slice(1, 3),
+      isLiveOrCover: isLiveOrCover || allQuoted.length > 1,
+      confidence: 'high',
+      via: 'quoted',
+    };
   }
 
   // Strategy 2: Douyin / Music bar explicit "Song - Artist" (ignoring "@user创作的原声")
@@ -422,9 +456,11 @@ export function extractSongFromBrowserContext(ctx = {}) {
     }
   }
 
-  // Strategy 3: Bilibili / YouTube "Artist - Song" title pattern
+  // Strategy 3: Bilibili / YouTube "Artist - Song" title pattern (ignore generic Douyin page titles like "抖音-记录美好生活")
+  if (site === 'douyin' && GENERIC_DOUYIN_RE.test(rawTitle)) return null;
   const cleanedTitle = rawTitle
     .replace(SITE_SUFFIX_RE, '')
+    .replace(SITE_PREFIX_RE, '')
     .replace(/【[^】]{1,28}】/g, ' ')
     .replace(/\[[^\]]{1,28}\]/g, ' ')
     .replace(/[(（](?:[^)）]*(?:official|mv|music video|live|完整版|高清|歌词|lyrics?|audio|官方|纯享|现场|翻唱|4k|60fps|hd|hi-?res))[^)）]*[)）]/gi, ' ')
@@ -432,9 +468,34 @@ export function extractSongFromBrowserContext(ctx = {}) {
     .trim();
   if (cleanedTitle && !GENERIC_DOUYIN_RE.test(cleanedTitle)) {
     const dash = /^([^-\u2014\u2013]{1,36})\s*[-\u2014\u2013]\s*([^-\u2014\u2013]{1,48})$/.exec(cleanedTitle);
-    if (dash) {
-      return { artist: dash[1].trim(), title: dash[2].trim(), isLiveOrCover, confidence: 'high', via: 'title-dash' };
+    if (dash && !GENERIC_DOUYIN_RE.test(dash[1].trim()) && !GENERIC_DOUYIN_RE.test(dash[2].trim())) {
+      return { artist: dash[1].trim(), title: dash[2].trim(), extraTitles: [], isLiveOrCover, confidence: 'high', via: 'title-dash' };
     }
+  }
+
+  // Strategy 4: Douyin/Bilibili posts without 《》 that list explicit #artist and #song hashtags (e.g. "#汪苏泷 #埋葬冬天 #演唱会")
+  const rawTags = [...hashtags, ...[...combined.matchAll(/#([^\s#@《》【】，。！？,.!?]{2,20})/g)].map(m => m[1])]
+    .map(t => t.replace(/^#/, '').trim())
+    .filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+  const cleanTags = rawTags.filter(t =>
+    t.length >= 2 && t.length <= 14 && !LIVE_COVER_RE.test(t) && !GENERIC_DOUYIN_RE.test(t) &&
+    !/^(?:我的|今日|每日|热门|推荐|音乐|歌曲|好听|单曲循环|怀旧|经典|神级|开口|宝藏|追星|日常|搞笑|情感|文案|治愈|氛围感|华语乐坛|流行音乐|音乐分享|好歌推荐|听歌|唱歌|华语经典|宝藏歌手|音乐现场)$/.test(t)
+  );
+  if (cleanTags.length >= 2) {
+    // Usually first tag is artist (2-4 chars), second is song title — also return alternate order in candidateTags
+    return {
+      title: cleanTags[1],
+      artist: cleanTags[0],
+      extraTitles: [cleanTags[0]],
+      candidateTags: cleanTags.slice(0, 4),
+      isLiveOrCover: true,
+      confidence: 'low',
+      via: 'hashtag',
+    };
+  }
+  const artistHint = collectArtist('');
+  if (artistHint) {
+    return { title: '', artist: artistHint, extraTitles: [], isLiveOrCover: true, confidence: 'hint', via: 'artist-only' };
   }
 
   return null;

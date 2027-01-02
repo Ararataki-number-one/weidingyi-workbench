@@ -237,7 +237,7 @@
     const now = Date.now();
     const payload = extractContext(video);
     const changed = payload.videoKey !== lastSentKey;
-    if (!force && !changed && now - lastSentAt < 400) return;
+    if (!force && !changed && now - lastSentAt < 220) return;
     lastSentKey = payload.videoKey;
     lastSentAt = now;
 
@@ -255,7 +255,7 @@
     }, true);
   }
 
-  // SPA URL / Douyin vertical swipe detection
+  // SPA URL / Douyin vertical swipe detection (250ms for instant slide transition)
   let lastHref = location.href;
   setInterval(() => {
     if (location.href !== lastHref) {
@@ -264,5 +264,5 @@
     } else {
       tick(false);
     }
-  }, 450);
+  }, 250);
 })();

@@ -855,6 +855,8 @@ export function createServer(options = {}) {
       warm();
       every(15000, warm);
       every(60000, () => { network = localNetwork(); });
+      // Pre-warm offline SenseVoiceSmall ONNX model asynchronously so first concert video locks with 0s cold-start lag
+      setTimeout(() => { try { videoLyrics.warmup?.(); } catch {} }, 2500).unref();
       if (config.autoStartMeshCentral) {
         meshcentral.start()
           .then(st => {

@@ -12,13 +12,15 @@
 import { execFile, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { recognizeSamples } from './shazam-fp.mjs';
 import { createAsrEngine, fuzzySnapToLrc, searchSongByLyric } from './asr-engine.mjs';
-import { alignRollingTextToLrc, extractSongFromBrowserContext } from './pinyin-align.mjs';
+import { alignRollingTextToLrc, extractSongFromBrowserContext, isCreditLine } from './pinyin-align.mjs';
 
 const windows = process.platform === 'win32';
 const execFileAsync = promisify(execFile);
+const WORKER_PS1 = fileURLToPath(new URL('./video-audio-worker.ps1', import.meta.url));
 
 const MUSIC_APPS = /cloudmusic|qqmusic|kugou|kuwo|spotify|applemusic|foobar|aimp|musicbee|lx-music|soda|qishui|yesplay|cider|potify|groove|zunemusic/i;
 const VIDEO_HINTS = /抖音|douyin|tiktok|哔哩哔哩|bilibili|youtube|youtu\.be|腾讯视频|爱奇艺|iqiyi|优酷|youku|芒果tv|西瓜视频|快手|kuaishou|twitch|netflix|vlc|potplayer|mpv|弹幕|直播|视频/i;
@@ -107,272 +109,6 @@ export function extractSongFromTitle(title) {
   return null;
 }
 
-// Persistent Windows PowerShell worker for continuous WASAPI Loopback streaming + one-shot capture + LiveCaptions UIA
-const WORKER_SCRIPT = String.raw`
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -TypeDefinition @"
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Globalization;
-using System.Runtime.InteropServices;
-using System.Threading;
-using System.Windows.Automation;
-
-public static class VideoAudioWorker {
-  [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class EnumCom {}
-  [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface IEnum { int E(int f, int m, out IntPtr d); int GetDefaultAudioEndpoint(int f, int r, out IDev e); }
-  [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface IDev { int Activate(ref Guid i, int c, IntPtr a, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
-  [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface IClient {
-    int Initialize(int sm, int fl, long dur, long per, IntPtr fmt, IntPtr guid);
-    int GetBufferSize(out uint n); int GetStreamLatency(out long l); int GetCurrentPadding(out uint n);
-    int IsFormatSupported(int sm, IntPtr f, out IntPtr c); int GetMixFormat(out IntPtr f);
-    int GetDevicePeriod(out long d, out long m); int Start(); int Stop(); int Reset();
-    int SetEventHandle(IntPtr e); int GetService(ref Guid r, [MarshalAs(UnmanagedType.IUnknown)] out object p);
-  }
-  [ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface ICap {
-    int GetBuffer(out IntPtr d, out uint n, out uint fl, out ulong dp, out ulong qp);
-    int ReleaseBuffer(uint n); int GetNextPacketSize(out uint n);
-  }
-  [StructLayout(LayoutKind.Sequential)] struct WFX {
-    public ushort tag, ch; public uint rate, avg; public ushort align, bits, cb;
-  }
-
-  private static readonly object OutLock = new object();
-  private static volatile bool StreamRunning = false;
-  private static Thread StreamThread = null;
-
-  public static void WriteLineSafe(string jsonLine) {
-    lock (OutLock) {
-      Console.Out.WriteLine(jsonLine);
-      Console.Out.Flush();
-    }
-  }
-
-  private static void Downsample16k(List<float> mono, int sr, out byte[] bytes, out int outLen, out double rms) {
-    double ratio = (double)sr / 16000.0;
-    outLen = (int)(mono.Count / ratio);
-    bytes = new byte[outLen * 2];
-    double sumSq = 0;
-    for (int i = 0; i < outLen; i++) {
-      int start = (int)Math.Floor(i * ratio);
-      int end = (int)Math.Floor((i + 1) * ratio);
-      if (end <= start) end = start + 1;
-      if (end > mono.Count) end = mono.Count;
-      double acc = 0;
-      for (int j = start; j < end; j++) acc += mono[j];
-      double v = acc / (end - start);
-      if (v > 1.0) v = 1.0; else if (v < -1.0) v = -1.0;
-      sumSq += v * v;
-      short s16 = (short)Math.Round(v * 32767.0);
-      bytes[i * 2] = (byte)(s16 & 0xFF);
-      bytes[i * 2 + 1] = (byte)((s16 >> 8) & 0xFF);
-    }
-    rms = outLen > 0 ? Math.Sqrt(sumSq / outLen) : 0;
-  }
-
-  public static object StartStream(int chunkMs) {
-    if (chunkMs < 400) chunkMs = 400;
-    if (chunkMs > 2500) chunkMs = 2500;
-    StopStream();
-    StreamRunning = true;
-    StreamThread = new Thread(() => {
-      IClient cl = null;
-      try {
-        var en = (IEnum)new EnumCom();
-        IDev dev; Marshal.ThrowExceptionForHR(en.GetDefaultAudioEndpoint(0, 1, out dev));
-        Guid gc = typeof(IClient).GUID; object oc; Marshal.ThrowExceptionForHR(dev.Activate(ref gc, 23, IntPtr.Zero, out oc));
-        cl = (IClient)oc;
-        IntPtr pf; Marshal.ThrowExceptionForHR(cl.GetMixFormat(out pf));
-        var wf = (WFX)Marshal.PtrToStructure(pf, typeof(WFX));
-        int sr = (int)wf.rate, ch = wf.ch, bits = wf.bits;
-        bool flt = wf.tag == 3 || (wf.tag == 0xFFFE && bits == 32);
-        Marshal.ThrowExceptionForHR(cl.Initialize(0, 0x00020000, 10000000, 0, pf, IntPtr.Zero));
-        Marshal.FreeCoTaskMem(pf);
-        Guid gp = typeof(ICap).GUID; object op; Marshal.ThrowExceptionForHR(cl.GetService(ref gp, out op));
-        var cap = (ICap)op;
-        int targetSamples = Math.Max(1600, (int)((long)sr * chunkMs / 1000L));
-        var mono = new List<float>(targetSamples + 4096);
-        long chunkStart = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var sw = Stopwatch.StartNew();
-        Marshal.ThrowExceptionForHR(cl.Start());
-        try {
-          while (StreamRunning) {
-            Thread.Sleep(15);
-            uint pkt = 0; Marshal.ThrowExceptionForHR(cap.GetNextPacketSize(out pkt));
-            while (pkt > 0) {
-              IntPtr ptr; uint fr, fl; ulong dp, qp;
-              Marshal.ThrowExceptionForHR(cap.GetBuffer(out ptr, out fr, out fl, out dp, out qp));
-              try {
-                if ((fl & 2) != 0) { for (int f = 0; f < fr; f++) mono.Add(0f); }
-                else if (flt && bits == 32) {
-                  var b = new float[fr * ch]; Marshal.Copy(ptr, b, 0, b.Length);
-                  for (int f = 0; f < fr; f++) { float s = 0; int k = f * ch; for (int c = 0; c < ch; c++) s += b[k + c]; mono.Add(s / ch); }
-                } else if (bits == 16) {
-                  var b = new short[fr * ch]; Marshal.Copy(ptr, b, 0, b.Length);
-                  for (int f = 0; f < fr; f++) { float s = 0; int k = f * ch; for (int c = 0; c < ch; c++) s += b[k + c] / 32768f; mono.Add(s / ch); }
-                }
-              } finally { Marshal.ThrowExceptionForHR(cap.ReleaseBuffer(fr)); }
-              Marshal.ThrowExceptionForHR(cap.GetNextPacketSize(out pkt));
-            }
-            if (mono.Count >= targetSamples || (sw.ElapsedMilliseconds >= chunkMs + 120 && mono.Count > 0)) {
-              long chunkEnd = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-              byte[] bytes; int outLen; double rms;
-              Downsample16k(mono, sr, out bytes, out outLen, out rms);
-              mono.Clear();
-              string b64 = Convert.ToBase64String(bytes);
-              string line = "{\"stream\":true,\"chunk\":{\"ok\":true,\"startedAt\":" + chunkStart +
-                ",\"endedAt\":" + chunkEnd + ",\"sampleRate\":16000,\"samples\":" + outLen +
-                ",\"rms\":" + Math.Round(rms, 5).ToString(CultureInfo.InvariantCulture) +
-                ",\"pcmBase64\":\"" + b64 + "\"}}";
-              WriteLineSafe(line);
-              chunkStart = chunkEnd;
-              sw.Restart();
-            }
-          }
-        } finally { cl.Stop(); }
-      } catch (Exception ex) {
-        string msg = (ex.Message ?? "stream error").Replace("\\", "\\\\").Replace("\"", "\\\"");
-        WriteLineSafe("{\"stream\":true,\"error\":\"" + msg + "\"}");
-      } finally {
-        StreamRunning = false;
-      }
-    });
-    StreamThread.IsBackground = true;
-    StreamThread.Start();
-    return new { ok = true, streaming = true, chunkMs };
-  }
-
-  public static object StopStream() {
-    StreamRunning = false;
-    var t = StreamThread;
-    StreamThread = null;
-    if (t != null && t.IsAlive) {
-      try { t.Join(1200); } catch {}
-    }
-    return new { ok = true, streaming = false };
-  }
-
-  public static object Capture(int ms) {
-    if (ms < 1200) ms = 1200;
-    if (ms > 10000) ms = 10000;
-    var en = (IEnum)new EnumCom();
-    IDev dev; Marshal.ThrowExceptionForHR(en.GetDefaultAudioEndpoint(0, 1, out dev));
-    Guid gc = typeof(IClient).GUID; object oc; Marshal.ThrowExceptionForHR(dev.Activate(ref gc, 23, IntPtr.Zero, out oc));
-    var cl = (IClient)oc;
-    IntPtr pf; Marshal.ThrowExceptionForHR(cl.GetMixFormat(out pf));
-    var wf = (WFX)Marshal.PtrToStructure(pf, typeof(WFX));
-    int sr = (int)wf.rate, ch = wf.ch, bits = wf.bits;
-    bool flt = wf.tag == 3 || (wf.tag == 0xFFFE && bits == 32);
-    Marshal.ThrowExceptionForHR(cl.Initialize(0, 0x00020000, 10000000, 0, pf, IntPtr.Zero));
-    Marshal.FreeCoTaskMem(pf);
-    Guid gp = typeof(ICap).GUID; object op; Marshal.ThrowExceptionForHR(cl.GetService(ref gp, out op));
-    var cap = (ICap)op;
-    var mono = new List<float>(sr * (ms / 1000 + 1));
-    long startedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-    Marshal.ThrowExceptionForHR(cl.Start());
-    var sw = Stopwatch.StartNew();
-    try {
-      while (sw.ElapsedMilliseconds < ms) {
-        Thread.Sleep(15);
-        uint pkt = 0; Marshal.ThrowExceptionForHR(cap.GetNextPacketSize(out pkt));
-        while (pkt > 0) {
-          IntPtr ptr; uint fr, fl; ulong dp, qp;
-          Marshal.ThrowExceptionForHR(cap.GetBuffer(out ptr, out fr, out fl, out dp, out qp));
-          try {
-            if ((fl & 2) != 0) { for (int f = 0; f < fr; f++) mono.Add(0f); }
-            else if (flt && bits == 32) {
-              var b = new float[fr * ch]; Marshal.Copy(ptr, b, 0, b.Length);
-              for (int f = 0; f < fr; f++) { float s = 0; int k = f * ch; for (int c = 0; c < ch; c++) s += b[k + c]; mono.Add(s / ch); }
-            } else if (bits == 16) {
-              var b = new short[fr * ch]; Marshal.Copy(ptr, b, 0, b.Length);
-              for (int f = 0; f < fr; f++) { float s = 0; int k = f * ch; for (int c = 0; c < ch; c++) s += b[k + c] / 32768f; mono.Add(s / ch); }
-            }
-          } finally { Marshal.ThrowExceptionForHR(cap.ReleaseBuffer(fr)); }
-          Marshal.ThrowExceptionForHR(cap.GetNextPacketSize(out pkt));
-        }
-      }
-    } finally { cl.Stop(); }
-    long endedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-    byte[] bytes; int outLen; double rms;
-    Downsample16k(mono, sr, out bytes, out outLen, out rms);
-    return new { ok = true, startedAt, endedAt, sampleRate = 16000, samples = outLen, rms = Math.Round(rms, 5), pcmBase64 = Convert.ToBase64String(bytes) };
-  }
-
-  public static object ReadLiveCaptions() {
-    var procs = Process.GetProcessesByName("LiveCaptions");
-    if (procs.Length == 0) return new { ok = true, running = false, text = "" };
-    int pid = procs[0].Id;
-    try {
-      var cond = new PropertyCondition(AutomationElement.ProcessIdProperty, pid);
-      var win = AutomationElement.RootElement.FindFirst(TreeScope.Children, cond);
-      if (win == null) return new { ok = true, running = true, text = "" };
-      var tbCond = new PropertyCondition(AutomationElement.AutomationIdProperty, "CaptionsTextBlock");
-      var el = win.FindFirst(TreeScope.Descendants, tbCond);
-      if (el == null) {
-        var textCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text);
-        var all = win.FindAll(TreeScope.Descendants, textCond);
-        string best = "";
-        for (int i = 0; i < all.Count; i++) {
-          var name = all[i].Current.Name ?? "";
-          if (name.Length > best.Length) best = name;
-        }
-        return new { ok = true, running = true, text = best.Trim() };
-      }
-      return new { ok = true, running = true, text = (el.Current.Name ?? "").Trim() };
-    } catch (Exception ex) {
-      return new { ok = false, running = true, text = "", error = ex.Message };
-    }
-  }
-}
-"@ -ReferencedAssemblies UIAutomationClient, UIAutomationTypes
-
-[VideoAudioWorker]::WriteLineSafe('{"ready":true}')
-while ($null -ne ($line = [Console]::In.ReadLine())) {
-  $line = $line.Trim()
-  if (-not $line) { continue }
-  try {
-    $req = $line | ConvertFrom-Json
-    $id = $req.id
-    if ($req.cmd -eq 'capture') {
-      $dur = if ($req.durationMs) { [int]$req.durationMs } else { 4500 }
-      $res = [VideoAudioWorker]::Capture($dur)
-      [VideoAudioWorker]::WriteLineSafe((@{ id = $id; result = $res } | ConvertTo-Json -Compress -Depth 4))
-    } elseif ($req.cmd -eq 'stream_start') {
-      $chunk = if ($req.chunkMs) { [int]$req.chunkMs } else { 800 }
-      $res = [VideoAudioWorker]::StartStream($chunk)
-      [VideoAudioWorker]::WriteLineSafe((@{ id = $id; result = $res } | ConvertTo-Json -Compress -Depth 4))
-    } elseif ($req.cmd -eq 'stream_stop') {
-      $res = [VideoAudioWorker]::StopStream()
-      [VideoAudioWorker]::WriteLineSafe((@{ id = $id; result = $res } | ConvertTo-Json -Compress -Depth 4))
-    } elseif ($req.cmd -eq 'livecaptions') {
-      $res = [VideoAudioWorker]::ReadLiveCaptions()
-      [VideoAudioWorker]::WriteLineSafe((@{ id = $id; result = $res } | ConvertTo-Json -Compress -Depth 4))
-    } elseif ($req.cmd -eq 'captions_ctrl') {
-      if ($req.action -eq 'stop') {
-        Get-Process -Name LiveCaptions -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        [VideoAudioWorker]::WriteLineSafe((@{ id = $id; result = @{ ok = $true; running = $false } } | ConvertTo-Json -Compress))
-      } else {
-        $existing = Get-Process -Name LiveCaptions -ErrorAction SilentlyContinue
-        if (-not $existing) { Start-Process -FilePath "$env:SystemRoot\System32\LiveCaptions.exe" }
-        [VideoAudioWorker]::WriteLineSafe((@{ id = $id; result = @{ ok = $true; running = $true } } | ConvertTo-Json -Compress))
-      }
-    } else {
-      [VideoAudioWorker]::WriteLineSafe((@{ id = $id; error = 'unknown cmd' } | ConvertTo-Json -Compress))
-    }
-  } catch {
-    [VideoAudioWorker]::WriteLineSafe((@{ id = $req.id; error = $_.Exception.Message } | ConvertTo-Json -Compress))
-  }
-}
-`;
-
 function createAudioWorker() {
   let proc = null, readyPromise = null, nextId = 1, idleTimer = null, closed = false;
   let streamListener = null;
@@ -409,8 +145,8 @@ function createAudioWorker() {
     if (readyPromise) return readyPromise;
     readyPromise = new Promise((resolve, reject) => {
       const child = spawn('powershell.exe', [
-        '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand',
-        Buffer.from(WORKER_SCRIPT, 'utf16le').toString('base64'),
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+        '-File', WORKER_PS1,
       ], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       proc = child;
       let settled = false;
@@ -627,16 +363,22 @@ export function createVideoLyricsAdapter({
   const recognizeFn = mockRecognize || ((samples, opts) => recognizeSamples(samples, { fetchImpl, ...opts }));
   const lyricsFn = mockFetchLyrics || ((t, a) => fetchSyncedLyrics(t, a, { fetchImpl }));
   const asr = createAsrEngine({ asrDir, mockTranscribe });
-  const lyricSearchFn = mockLyricSearch || (text => searchSongByLyric(text, { fetchImpl }));
+  const lyricSearchFn = mockLyricSearch || ((text, opts) => searchSongByLyric(text, { fetchImpl, ...opts }));
   const lyricsCache = new Map();
 
   let autoRecognize = true;
   let liveAsrEnabled = true;
   let offsetDeltaSec = 0;
   let mode = 'idle'; // idle | listening | lyrics | asr | captions | unmatched
-  let syncStrategy = ''; // '' | 'shazam' | 'browser-clock' | 'pinyin-live' | 'browser-cc' | 'asr-speech' | 'livecaptions'
+  let syncStrategy = ''; // '' | 'shazam' | 'browser-clock' | 'pinyin-live' | 'rolling-discover' | 'browser-cc' | 'asr-speech' | 'livecaptions'
   let track = null; // { title, artist, album, coverUrl, source, shazamId, liveMode }
   let lines = [];
+  let songPool = []; // [{ title, artist, source, lines }] for medleys (《淘汰》《简单爱》) or hashtag candidates
+  let discoverArtistHint = '';
+  let discoverAttempts = 0;
+  let discoverLastSearchMs = 0;
+  let discoverShazamCount = 0;
+  let discoverLastShazamMs = 0;
   let liveAnchored = false; // true once clock/pinyin/shazam has locked a valid song timestamp
   let lastAlignedIdx = -1;
   let lastAlignedAtMs = 0;
@@ -740,6 +482,12 @@ export function createVideoLyricsAdapter({
     stopRollingLock();
     track = null;
     lines = [];
+    songPool = [];
+    discoverArtistHint = '';
+    discoverAttempts = 0;
+    discoverLastSearchMs = 0;
+    discoverShazamCount = 0;
+    discoverLastShazamMs = 0;
     syncStrategy = '';
     liveAnchored = false;
     lastAlignedIdx = -1;
@@ -767,69 +515,165 @@ export function createVideoLyricsAdapter({
     if (asrHistory.length > 5) asrHistory.shift();
   }
 
-  function anchorFromPinyinHit(hit, ringEndWallMs) {
+  function anchorFromPinyinHit(hit, snap) {
     const idx = hit.index;
     const line = lines[idx];
     if (!line) return;
     const nextLine = idx + 1 < lines.length ? lines[idx + 1] : null;
-    const lineDur = nextLine ? Math.max(1.2, Math.min(8.0, nextLine.time - line.time)) : 3.2;
-    // The singer finished the matched syllables near `endRatio` of the 4s window ending at `ringEndWallMs`.
-    // Anchor inside the matched line so it displays immediately and advances smoothly to the next line right on time!
-    let lead = Math.min(2.2, Math.max(0.75, lineDur * 0.45)) + (1 - (hit.endRatio || 1)) * 1.6;
-    if (nextLine) lead = Math.min(lead, Math.max(0.4, lineDur - 0.35));
-    const targetPosAtEnd = Math.max(line.time + 0.05, line.time + lead);
+    const lineDur = nextLine ? Math.max(1.2, Math.min(7.5, nextLine.time - line.time)) : 3.2;
+    const completion = Number.isFinite(hit.completion) ? hit.completion : 0.85;
+    const endRatio = Number.isFinite(hit.endRatio) ? hit.endRatio : 0.92;
+    const windowDur = Number.isFinite(snap?.durationSec) ? snap.durationSec : 2.5;
+
+    // Exact end-of-match acoustics physics:
+    // The matched syllables ended `(1 - endRatio) * windowDur` seconds BEFORE `snap.endedAt`.
+    // At `snap.endedAt`, the singer has progressed `completion * lineDur` through this line
+    // PLUS `(1 - endRatio) * windowDur` seconds since the matched syllables finished (+0.25s display lead)!
+    const sinceMatchEndedSec = Math.max(0, (1 - endRatio) * windowDur);
+    const inLineProgress = completion >= 0.72
+      ? Math.min(lineDur * 0.94, Math.max(0.6, lineDur - 0.12))
+      : Math.max(0.35, completion * lineDur);
+    const targetPosAtEnd = Math.max(line.time + 0.08, line.time + inLineProgress + sinceMatchEndedSec + 0.25);
     const currentEstimated = liveAnchored ? currentSongPos(true) : -999;
 
-    // Avoid jarring backward jitter on the exact same line when already locked closely
-    if (liveAnchored && idx === lastAlignedIdx && Math.abs(targetPosAtEnd - currentEstimated) < 1.8) {
+    // Avoid backward micro-jitter when already locked tightly on this or next line
+    if (liveAnchored && Math.abs(targetPosAtEnd - currentEstimated) < 1.35) {
       lastAlignedAtMs = Date.now();
       return;
     }
 
     baseSongPosSec = targetPosAtEnd;
-    baseWallMs = ringEndWallMs || Date.now();
+    baseWallMs = snap?.endedAt || Date.now();
     pausedAtPosSec = null;
     lastPlaying = true;
     liveAnchored = true;
-    lastAlignedIdx = idx;
+    lastAlignedIdx = findLyricIndex(lines, targetPosAtEnd);
     lastAlignedAtMs = Date.now();
   }
 
   async function processRollingSnapshot(token, gen) {
     if (closed || token !== rollingToken || gen !== contextGen || rollingBusy) return;
-    if (mode !== 'lyrics' || syncStrategy !== 'pinyin-live' || !lines.length) return;
+    if (syncStrategy !== 'pinyin-live' && syncStrategy !== 'rolling-discover') return;
     const snap = snapshotRing();
-    if (!snap || snap.durationSec < 1.4) return;
+    if (!snap || snap.durationSec < 0.95) return;
 
     rollingBusy = true;
     lastRollingDecodeMs = Date.now();
     try {
-      // Optional one-shot Shazam check once ring reaches >= 3.6s (locks exact studio chorus clips immediately!)
-      if (!rollingShazamTried && snap.durationSec >= 3.6 && !liveAnchored) {
-        rollingShazamTried = true;
-        recognizeFn(snap.samples, { timestampMs: snap.startedAt }).then(match => {
-          if (closed || gen !== contextGen || mode !== 'lyrics' || !match?.matched) return;
-          // Only trust Shazam offset if it matches the same song title (avoid cross-song false positives)
-          const sameSong = !track?.title || norm(match.title).includes(norm(track.title)) || norm(track.title).includes(norm(match.title));
-          if (sameSong && Number.isFinite(Number(match.offsetSec))) {
-            baseSongPosSec = Math.max(0, Number(match.offsetSec));
+      // Case A: Known song(s) in songPool (including medleys like 《淘汰》《简单爱》!)
+      if (syncStrategy === 'pinyin-live' && lines.length) {
+        // Optional one-shot Shazam check once ring reaches >= 3.2s (locks exact studio chorus clips immediately!)
+        if (!rollingShazamTried && snap.durationSec >= 3.2 && !liveAnchored) {
+          rollingShazamTried = true;
+          recognizeFn(snap.samples, { timestampMs: snap.startedAt }).then(match => {
+            if (closed || gen !== contextGen || mode !== 'lyrics' || !match?.matched) return;
+            const matchedPool = songPool.find(s => norm(match.title).includes(norm(s.title)) || norm(s.title).includes(norm(match.title)));
+            if (matchedPool && Number.isFinite(Number(match.offsetSec))) {
+              track = { title: matchedPool.title, artist: matchedPool.artist, album: '', coverUrl: '', source: matchedPool.source, liveMode: true };
+              lines = matchedPool.lines;
+              baseSongPosSec = Math.max(0, Number(match.offsetSec));
+              baseWallMs = snap.startedAt;
+              pausedAtPosSec = null;
+              liveAnchored = true;
+              lastAlignedIdx = findLyricIndex(lines, currentSongPos(true));
+              lastAlignedAtMs = Date.now();
+            }
+          }).catch(() => {});
+        }
+
+        if (!asr.isInstalled()) return;
+        const rawText = await asr.transcribeInt16(snap.samples);
+        if (closed || token !== rollingToken || gen !== contextGen || !rawText) return;
+
+        const curIdx = liveAnchored ? findLyricIndex(lines, currentSongPos(true)) : lastAlignedIdx;
+        let bestHit = alignRollingTextToLrc(rawText, lines, curIdx);
+        let bestSong = null;
+
+        // Check medley / extra candidate songs if current song didn't score strongly (or not anchored yet!)
+        if (songPool.length > 1 && (!bestHit || bestHit.score < 0.72)) {
+          for (const candidate of songPool) {
+            if (candidate.lines === lines) continue;
+            const candHit = alignRollingTextToLrc(rawText, candidate.lines, -1);
+            if (candHit && (!bestHit || candHit.score > bestHit.score + 0.08)) {
+              bestHit = candHit;
+              bestSong = candidate;
+            }
+          }
+        }
+
+        if (bestHit) {
+          if (bestSong) {
+            track = { title: bestSong.title, artist: bestSong.artist, album: '', coverUrl: '', source: bestSong.source, liveMode: true };
+            lines = bestSong.lines;
+            liveAnchored = false;
+            lastAlignedIdx = -1;
+          }
+          anchorFromPinyinHit(bestHit, snap);
+        }
+        return;
+      }
+
+      // Case B: Unlabeled video (no 《歌名》 in DOM) -> parallel Shazam + multi-attempt NetEase lyric discovery!
+      if (syncStrategy === 'rolling-discover') {
+        const now = Date.now();
+        // Parallel non-blocking Shazam at 3.0s and retry once at 8.5s (handles instrumental intros!)
+        if (snap.durationSec >= 3.0 && discoverShazamCount < 2 && now - discoverLastShazamMs > 5500) {
+          discoverShazamCount++;
+          discoverLastShazamMs = now;
+          recognizeFn(snap.samples, { timestampMs: snap.startedAt }).then(async match => {
+            if (closed || gen !== contextGen || syncStrategy !== 'rolling-discover' || !match?.matched || !match.title) return;
+            const lr = await lookupLyrics(match.title, match.artist);
+            if (closed || gen !== contextGen || syncStrategy !== 'rolling-discover') return;
+            const synced = lr?.lines?.length ? lr.lines : (match.plainLyrics || []).map((t, i) => ({ time: i * 4, text: t }));
+            if (!synced.length) return;
+            track = {
+              title: match.title, artist: match.artist || '', album: match.album || '',
+              coverUrl: match.coverUrl || '', shazamId: match.shazamId || '',
+              source: lr?.source || 'shazam', liveMode: false,
+            };
+            lines = synced;
+            songPool = [{ title: track.title, artist: track.artist, source: track.source, lines: synced }];
+            syncStrategy = 'shazam';
+            mode = 'lyrics';
+            baseSongPosSec = Math.max(0, Number(match.offsetSec) || 0);
             baseWallMs = snap.startedAt;
             pausedAtPosSec = null;
             liveAnchored = true;
-            lastAlignedIdx = findLyricIndex(lines, currentSongPos(true));
-            lastAlignedAtMs = Date.now();
-          }
-        }).catch(() => {});
-      }
+            stopRollingLock();
+          }).catch(() => {});
+        }
 
-      if (!asr.isInstalled()) return;
-      const rawText = await asr.transcribeInt16(snap.samples);
-      if (closed || token !== rollingToken || gen !== contextGen || !rawText) return;
+        if (!asr.isInstalled() || snap.durationSec < 1.5) return;
+        const rawText = await asr.transcribeInt16(snap.samples);
+        if (closed || token !== rollingToken || gen !== contextGen || !rawText) return;
+        const cleanLen = rawText.replace(/\s+/g, '').length;
 
-      const curIdx = liveAnchored ? findLyricIndex(lines, currentSongPos(true)) : lastAlignedIdx;
-      const hit = alignRollingTextToLrc(rawText, lines, curIdx);
-      if (hit) {
-        anchorFromPinyinHit(hit, snap.endedAt);
+        // Multi-attempt NetEase lyric-to-song search (up to 6 tries, every 2.8s as new phrases are sung!)
+        if (cleanLen >= 5 && discoverAttempts < 6 && now - discoverLastSearchMs >= 2800) {
+          discoverAttempts++;
+          discoverLastSearchMs = now;
+          const queryTail = rawText.slice(-24);
+          lyricSearchFn(queryTail, { artistHint: discoverArtistHint }).then(async hit => {
+            if (!hit?.title || closed || gen !== contextGen || syncStrategy !== 'rolling-discover') return;
+            const lr = await lookupLyrics(hit.title, hit.artist);
+            if (closed || gen !== contextGen || syncStrategy !== 'rolling-discover' || !lr?.lines?.length) return;
+            const verify = alignRollingTextToLrc(rawText, lr.lines, -1);
+            if (verify && verify.score >= 0.50) {
+              track = { title: hit.title, artist: hit.artist || '', album: '', coverUrl: '', source: lr.source || 'netease', liveMode: true };
+              lines = lr.lines;
+              songPool = [{ title: track.title, artist: track.artist, source: track.source, lines: lr.lines }];
+              mode = 'lyrics';
+              syncStrategy = 'pinyin-live';
+              anchorFromPinyinHit(verify, snap);
+            }
+          }).catch(() => {});
+        }
+
+        // If spoken video with clear sentences (>= 5 chars) and still undiscovered after 2.5s, show crisp ASR captions!
+        if (cleanLen >= 5 && snap.durationSec >= 2.4 && syncStrategy === 'rolling-discover') {
+          mode = 'asr';
+          pushAsrLine(rawText.slice(-36), '');
+        }
       }
     } catch {
       // Never leak errors or raw garbled ASR words when official LRC is active
@@ -850,10 +694,10 @@ export function createVideoLyricsAdapter({
     rollingSilentStreak = 0;
     const raw = Buffer.from(chunk.pcmBase64, 'base64');
     const samples = new Int16Array(raw.buffer, raw.byteOffset, raw.byteLength >> 1);
-    appendRingChunk(samples, chunk.startedAt || Date.now() - 800, chunk.endedAt || Date.now(), Number(chunk.rms) || 0);
+    appendRingChunk(samples, chunk.startedAt || Date.now() - 500, chunk.endedAt || Date.now(), Number(chunk.rms) || 0);
 
-    // Run fast (every 0.75s) before first lock for instant response; throttle to 1.5s once smoothly locked
-    const minInterval = liveAnchored ? 1500 : 750;
+    // Run fast (every 550ms) before first lock for sub-second response; 1100ms once smoothly locked
+    const minInterval = syncStrategy === 'rolling-discover' ? 1200 : (liveAnchored ? 1100 : 550);
     if (!rollingBusy && Date.now() - lastRollingDecodeMs >= minInterval) {
       processRollingSnapshot(token, gen).catch(() => {});
     }
@@ -866,7 +710,7 @@ export function createVideoLyricsAdapter({
     clearRing();
 
     if (typeof worker.startStream === 'function') {
-      worker.startStream(800, chunk => onRollingChunk(chunk, token, gen)).catch(() => {
+      worker.startStream(500, chunk => onRollingChunk(chunk, token, gen)).catch(() => {
         if (token === rollingToken) {
           rollingRunning = false;
           startRollingFallbackLoop(token, gen);
@@ -1011,19 +855,34 @@ export function createVideoLyricsAdapter({
     return value;
   }
 
-  async function loadSongForBrowser({ title, artist = '', isLiveOrCover = true, via = 'browser', durationSec = 0, currentTimeSec = 0, playing = true }, gen) {
+  async function loadSongForBrowser({ title, artist = '', extraTitles = [], confidence = 'high', isLiveOrCover = true, via = 'browser', durationSec = 0, currentTimeSec = 0, playing = true }, gen) {
     clearMatch();
     offsetDeltaSec = 0;
     lastError = '';
+    discoverArtistHint = artist || '';
     mode = 'lyrics';
     syncStrategy = isLiveOrCover ? 'pinyin-live' : 'browser-clock';
     track = { title, artist, album: '', coverUrl: '', source: via, liveMode: Boolean(isLiveOrCover) };
     liveAnchored = false;
     lastPlaying = Boolean(playing);
 
-    const lr = await lookupLyrics(title, artist);
+    // Fetch primary song + any medley/extra titles in parallel (< 0.35s total!)
+    const allTitles = [title, ...(Array.isArray(extraTitles) ? extraTitles : [])]
+      .filter((t, i, arr) => t && arr.indexOf(t) === i)
+      .slice(0, 3);
+    const results = await Promise.all(allTitles.map(async t => {
+      const lr = await lookupLyrics(t, t === title ? artist : (artist && artist !== t ? artist : ''));
+      return lr?.lines?.length ? { title: t, artist: t === artist ? '' : artist, source: lr.source || via, lines: lr.lines } : null;
+    }));
     if (closed || gen !== contextGen) return;
-    if (!lr?.lines?.length) {
+
+    const loaded = results.filter(Boolean);
+    if (!loaded.length) {
+      // No LRC found for guessed title -> fall back smoothly to rolling discovery (Shazam + NetEase lyric search)
+      if (confidence === 'low') {
+        startRollingDiscovery(artist, gen);
+        return;
+      }
       lastError = `未找到《${title}》的同步歌词`;
       track = { ...track, source: '' };
       if (browserCtx?.captionText) {
@@ -1032,22 +891,24 @@ export function createVideoLyricsAdapter({
         captionText = browserCtx.captionText;
         captionSource = 'browser-cc';
       } else {
-        mode = 'unmatched';
+        startRollingDiscovery(artist, gen);
       }
       return;
     }
 
-    lines = lr.lines;
+    songPool = loaded;
+    const primary = loaded[0];
+    lines = primary.lines;
     const lrcEndSec = lines.at(-1)?.time || 0;
-    // Direct browser-clock sync ONLY when it's a full studio/MV track whose duration matches the official song!
-    const directClock = !isLiveOrCover && durationSec >= 60 && lrcEndSec > 0 && Math.abs(durationSec - lrcEndSec) <= 35;
+    // Direct browser-clock sync ONLY when it's a single full studio/MV track whose duration matches the official song!
+    const directClock = loaded.length === 1 && !isLiveOrCover && durationSec >= 60 && lrcEndSec > 0 && Math.abs(durationSec - lrcEndSec) <= 35;
 
     track = {
-      title,
-      artist,
+      title: primary.title,
+      artist: primary.artist,
       album: '',
       coverUrl: '',
-      source: lr.source || via,
+      source: primary.source || via,
       liveMode: !directClock,
     };
 
@@ -1061,9 +922,19 @@ export function createVideoLyricsAdapter({
       return;
     }
 
-    // Live concert / piano cover / short Douyin clip -> start continuous 0.8s rolling WASAPI + Pinyin alignment!
+    // Live concert / medley / piano cover / short Douyin clip -> continuous 0.5s rolling WASAPI + Pinyin alignment!
     syncStrategy = 'pinyin-live';
     liveAnchored = false;
+    startRollingPinyinLock(gen);
+  }
+
+  function startRollingDiscovery(artistHint, gen) {
+    if (closed || gen !== contextGen) return;
+    clearMatch();
+    offsetDeltaSec = 0;
+    discoverArtistHint = artistHint || '';
+    mode = 'listening';
+    syncStrategy = 'rolling-discover';
     startRollingPinyinLock(gen);
   }
 
@@ -1113,6 +984,8 @@ export function createVideoLyricsAdapter({
         await loadSongForBrowser({
           title: extracted.title,
           artist: extracted.artist,
+          extraTitles: extracted.extraTitles || [],
+          confidence: extracted.confidence || 'high',
           isLiveOrCover: extracted.isLiveOrCover,
           via: 'browser-' + extracted.via,
           durationSec: duration,
@@ -1133,9 +1006,11 @@ export function createVideoLyricsAdapter({
         return buildState(null);
       }
 
-      mode = 'idle';
-      if (autoRecognize && playing && !muted && !recognizing && now - lastRecognizeAt > 3500) {
-        recognizeNow({ manual: false }).catch(() => {});
+      // Priority 3: Unlabeled video -> instant non-blocking 500ms rolling Shazam + NetEase lyric discovery!
+      if (autoRecognize && playing && !muted) {
+        startRollingDiscovery(extracted?.artist || '', gen);
+      } else {
+        mode = 'idle';
       }
       return buildState(null);
     }
@@ -1149,6 +1024,8 @@ export function createVideoLyricsAdapter({
         await loadSongForBrowser({
           title: extracted.title,
           artist: extracted.artist,
+          extraTitles: extracted.extraTitles || [],
+          confidence: extracted.confidence || 'high',
           isLiveOrCover: extracted.isLiveOrCover,
           via: 'browser-' + extracted.via,
           durationSec: duration,
@@ -1168,15 +1045,15 @@ export function createVideoLyricsAdapter({
       return buildState(null);
     }
 
-    // 3. Handle seek/pause in Pinyin live-concert mode cleanly
-    if (mode === 'lyrics' && syncStrategy === 'pinyin-live') {
+    // 3. Handle seek/pause in Pinyin live-concert or rolling-discovery mode cleanly
+    if (syncStrategy === 'pinyin-live' || syncStrategy === 'rolling-discover') {
       if (seeked) {
         liveAnchored = false;
         lastAlignedIdx = -1;
         pausedAtPosSec = null;
         clearRing();
       }
-      if (playing && !muted && !rollingRunning && lines.length) {
+      if (playing && !muted && !rollingRunning) {
         startRollingPinyinLock(contextGen);
       }
       return buildState(null);
@@ -1370,8 +1247,9 @@ export function createVideoLyricsAdapter({
         currentTranslation = cur?.translation || '';
       } else if (lines.length) {
         // Song LRC already loaded, waiting for Pinyin lock on live concert singing (NEVER show garbled ASR!)
-        windowLines = lines.slice(0, 4).map((item, k) => ({
-          index: k,
+        const firstReal = Math.max(0, lines.findIndex(item => !isCreditLine(item.text)));
+        windowLines = lines.slice(firstReal, firstReal + 4).map((item, k) => ({
+          index: firstReal + k,
           time: item.time,
           text: item.text,
           translation: item.translation || '',
@@ -1432,7 +1310,7 @@ export function createVideoLyricsAdapter({
 
     // If browser extension closed/expired after being active, stop background rolling audio cleanly
     if (!freshBrowser && browserCtx && now - browserCtx.receivedAt > 8000) {
-      if (syncStrategy === 'pinyin-live' || syncStrategy === 'browser-clock' || syncStrategy === 'browser-cc') {
+      if (['pinyin-live', 'rolling-discover', 'browser-clock', 'browser-cc'].includes(syncStrategy)) {
         clearMatch();
         if (captionSource === 'browser-cc') { captionText = ''; captionSource = ''; }
         mode = 'idle';
@@ -1535,6 +1413,11 @@ export function createVideoLyricsAdapter({
     return { ok: true, running: liveCaptionsRunning };
   }
 
+  function warmup() {
+    if (closed) return false;
+    return asr.warmup();
+  }
+
   function close() {
     closed = true;
     stopAsrLoop();
@@ -1551,6 +1434,7 @@ export function createVideoLyricsAdapter({
     updateConfig,
     controlCaptions,
     installAsr,
+    warmup,
     asrStatus: () => asr.status(),
     close,
   };

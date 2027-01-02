@@ -87,11 +87,12 @@ export function fuzzySnapToLrc(asrText, lrcLines, lastIndex = -1) {
   return null;
 }
 
-export async function searchSongByLyric(text, { fetchImpl = globalThis.fetch } = {}) {
+export async function searchSongByLyric(text, { artistHint = '', fetchImpl = globalThis.fetch } = {}) {
   const cleaned = cleanAsrText(text);
   const chars = normChars(cleaned);
   // Require enough syllables so we don't match random common phrases
-  if (chars.length < 6) return null;
+  if (chars.length < 5) return null;
+  const query = [cleaned.slice(0, 36), String(artistHint || '').trim()].filter(Boolean).join(' ');
   try {
     const res = await fetchImpl('https://music.163.com/api/search/get', {
       method: 'POST',
@@ -101,17 +102,20 @@ export async function searchSongByLyric(text, { fetchImpl = globalThis.fetch } =
         'User-Agent': 'Mozilla/5.0',
         Cookie: 'appver=1.5.0.75771',
       },
-      body: new URLSearchParams({ s: cleaned.slice(0, 40), type: '1006', limit: '4', offset: '0' }).toString(),
-      signal: AbortSignal.timeout(5000),
+      body: new URLSearchParams({ s: query, type: '1006', limit: '5', offset: '0' }).toString(),
+      signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) return null;
     const data = await res.json();
-    const song = data?.result?.songs?.[0];
-    if (!song?.id || !song?.name) return null;
+    const songs = Array.isArray(data?.result?.songs) ? data.result.songs : [];
+    if (!songs.length) return null;
+    const hint = normChars(artistHint);
+    const chosen = (hint && songs.find(s => normChars((s.artists || []).map(a => a.name).join('')).includes(hint))) || songs[0];
+    if (!chosen?.id || !chosen?.name) return null;
     return {
-      neteaseId: String(song.id),
-      title: String(song.name).trim(),
-      artist: (song.artists || []).map(a => a.name).filter(Boolean).join(' / '),
+      neteaseId: String(chosen.id),
+      title: String(chosen.name).trim(),
+      artist: (chosen.artists || []).map(a => a.name).filter(Boolean).join(' / '),
     };
   } catch {
     return null;
@@ -220,9 +224,14 @@ export function createAsrEngine({ asrDir = defaultAsrDir(), mockTranscribe } = {
     return installing;
   }
 
+  function warmup() {
+    if (mockTranscribe || recognizer || !isInstalled()) return false;
+    try { return ensureLoaded(); } catch { return false; }
+  }
+
   function close() {
     recognizer = null;
   }
 
-  return { isInstalled, status, transcribeInt16, install, close };
+  return { isInstalled, status, transcribeInt16, warmup, install, close };
 }

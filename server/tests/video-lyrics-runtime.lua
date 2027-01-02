@@ -71,7 +71,7 @@ assert(preview_cb({ kind = "activity", channel = "lyrics" }).view.compact)
 -- Deliver lyrics payload
 assert(reply_cb)
 reply_cb({ status = 200, body = fixtures.lyrics })
-assert(poll_ms == 500)
+assert(poll_ms == 250)
 assert(act_view.active == true)
 assert(contains(act_view.compact, "我曾难自拔于世界之大"))
 assert(contains(act_view.expanded, "起风了"))
@@ -96,7 +96,7 @@ assert(contains(act_view.expanded, "关闭字幕"))
 -- Switch to idle -> finishes activity cleanly
 poll_cb()
 reply_cb({ status = 200, body = fixtures.idle })
-assert(finished == true and poll_ms == 2200)
+assert(finished == true and poll_ms == 1800)
 
 unload_cb()
 assert(stopped == true)

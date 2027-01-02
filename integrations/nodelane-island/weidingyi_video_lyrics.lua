@@ -362,11 +362,11 @@ end
 local function apply_state(data)
     if type(data) ~= "table" or data.active ~= true then
         if act then act:finish(); act = nil end
-        reschedule(2200)
+        reschedule(1800)
         return
     end
     local fast = data.mode == "lyrics" or data.mode == "asr" or data.mode == "captions" or data.mode == "listening"
-    reschedule(fast and 500 or 2000)
+    reschedule(fast and 250 or 1800)
     local accent = C.adaptive(cfg.accent or "#FF6B9D")
     data.hint = act and act.state.hint or ""
     if not act then

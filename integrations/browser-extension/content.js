@@ -49,8 +49,9 @@
       const vis = visibleArea(rect);
       const slide = site === 'douyin' && v.closest?.(slideSelector);
       const slideRect = slide ? slide.getBoundingClientRect() : null;
+      const validSlideRect = slideRect && slideRect.width >= 100 && slideRect.height >= 100;
       const onScreen = rect.width >= 120 && rect.height >= 120 && vis.area >= 8000
-        && (site !== 'douyin' || (slideOnScreen(rect) && (!slideRect || slideOnScreen(slideRect))));
+        && (site !== 'douyin' || (slideOnScreen(rect) && (!validSlideRect || slideOnScreen(slideRect))));
       if (!onScreen) {
         // Keep syncing when user minimizes Edge or listens to a background tab with audio!
         if (document.hidden && isPlaying && audible && !bgPlaying) bgPlaying = v;
@@ -78,7 +79,8 @@
     for (let el = video.parentElement; el && el !== document.body; el = el.parentElement) {
       const boundary = el.matches?.(slideSelector) || el.classList?.contains('swiper-slide-active');
       const rect = el.getBoundingClientRect();
-      const usable = document.hidden || (rect.width && rect.height && slideOnScreen(rect));
+      const sized = rect.width >= 100 && rect.height >= 100;
+      const usable = document.hidden || !sized || slideOnScreen(rect);
       if (usable) {
         if (boundary) return el;
         // Never climb into a shared wrapper or fall back to document.body.
@@ -173,12 +175,40 @@
     return '';
   }
 
+  function extractChapterTitle(card) {
+    if (site === 'youtube') {
+      return extractVisibleText(document, ['.ytp-chapter-title-content']);
+    }
+    if (site === 'bilibili') {
+      return extractVisibleText(document, ['.bpx-player-ctrl-viewpoint .bpx-player-ctrl-btn-text', '.bpx-player-ctrl-viewpoint']);
+    }
+    if (site === 'douyin') {
+      // Douyin concert / long-video chapter control bar right next to timecode: "第1章：发如雪"
+      const roots = [card, document.body].filter(Boolean);
+      const seen = new Set();
+      for (const root of roots) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+        let node;
+        while ((node = walker.nextNode())) {
+          if (seen.has(node) || node.childElementCount > 2) continue;
+          seen.add(node);
+          const rect = node.getBoundingClientRect();
+          if (!document.hidden && (rect.width < 20 || rect.height < 10 || rect.height > 60 || rect.top < window.innerHeight * 0.7)) continue;
+          const t = clean(node.innerText || node.textContent);
+          if (t && t.length <= 48 && /^第\s*\d+\s*章\s*[:：]\s*\S+/.test(t)) return t;
+        }
+      }
+    }
+    return '';
+  }
+
   function extractContext(video) {
     let title = clean(document.title);
     let videoKey = `${site}|${location.pathname}${location.search}`;
     let desc = '';
     let musicTitle = '';
     let author = '';
+    let chapterTitle = '';
     let captionText = extractNativeTextTrack(video);
     const hashtags = [];
     const mentions = [];
@@ -186,6 +216,7 @@
     if (site === 'douyin') {
       const card = findDouyinCard(video);
       videoKey = douyinKey(video);
+      chapterTitle = extractChapterTitle(card);
       desc = extractVisibleText(card, [
         '[data-e2e="video-desc"]',
         '[data-e2e="detail-video-info"]',
@@ -206,17 +237,22 @@
       ]);
       if (!desc && card !== video) desc = extractDouyinLowerLeftFallback(card);
       if (videoKey === 'douyin||') videoKey += desc.slice(0, 48) + '|' + author.slice(0, 20);
+      if (chapterTitle) videoKey += '|ch:' + chapterTitle;
       if (location.pathname === '/' || location.pathname.startsWith('/jingxuan')) title = '';
       // A recycled card may retain the previous overlay for several frames.
       if (lastPayload && lastPayload.videoKey !== videoKey) {
-        previousOverlay = lastPayload;
-        overlayUntil = Date.now() + 900;
+        const sameVideoNewChapter = lastPayload.videoKey.split('|ch:')[0] === videoKey.split('|ch:')[0];
+        if (!sameVideoNewChapter) {
+          previousOverlay = lastPayload;
+          overlayUntil = Date.now() + 900;
+        }
       }
       if (previousOverlay && Date.now() < overlayUntil) {
         if (desc === previousOverlay.desc) desc = '';
         if (musicTitle === previousOverlay.musicTitle) musicTitle = '';
       }
     } else if (site === 'bilibili') {
+      chapterTitle = extractChapterTitle(document.body);
       title = extractVisibleText(document, ['h1.video-title', '.video-title', 'h1[title]']) || title;
       author = extractVisibleText(document, ['.up-name', '.username', '.up-detail-top a']);
       desc = extractVisibleText(document, ['.basic-desc-info', '.desc-info-text']).slice(0, 260);
@@ -224,6 +260,7 @@
       const cc = ccNodes.map(n => clean(n.innerText)).filter(Boolean).join(' ');
       if (cc) captionText = cc;
     } else if (site === 'youtube') {
+      chapterTitle = extractChapterTitle(document.body);
       title = extractVisibleText(document, [
         'h1.ytd-watch-metadata yt-formatted-string',
         'ytd-reel-video-renderer[is-active] h2',
@@ -249,10 +286,10 @@
 
     if (site === 'youtube') {
       const vid = new URLSearchParams(location.search).get('v') || location.pathname;
-      videoKey = `youtube|${vid}`;
+      videoKey = `youtube|${vid}` + (chapterTitle ? `|ch:${chapterTitle}` : '');
     } else if (site === 'bilibili') {
       const p = new URLSearchParams(location.search).get('p') || '1';
-      videoKey = `bilibili|${location.pathname}|p${p}`;
+      videoKey = `bilibili|${location.pathname}|p${p}` + (chapterTitle ? `|ch:${chapterTitle}` : '');
     }
 
     return {
@@ -262,6 +299,7 @@
       title,
       desc,
       musicTitle,
+      chapterTitle,
       author,
       hashtags,
       mentions,
@@ -322,7 +360,7 @@
         || Math.abs(payload.currentTime - lastPayload.currentTime) > 1) send(payload);
   }
 
-  for (const ev of ['play', 'playing', 'pause', 'ended', 'seeked', 'loadedmetadata', 'volumechange', 'ratechange']) {
+  for (const ev of ['play', 'playing', 'timeupdate', 'pause', 'ended', 'seeked', 'loadedmetadata', 'volumechange', 'ratechange']) {
     document.addEventListener(ev, e => {
       if (e.target?.tagName === 'VIDEO') tick();
     }, true);

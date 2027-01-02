@@ -286,6 +286,29 @@ test('Pinyin aligner & browser context extractor handle real Douyin concerts and
   assert.deepEqual({ title: mv.title, artist: mv.artist, live: mv.isLiveOrCover }, { title: '晴天', artist: '周杰伦', live: false });
   assert.equal(extractSongFromBrowserContext({ site: 'douyin', title: '抖音-记录美好生活', desc: '' }), null);
 
+  // Douyin concert chapter bar ("第1章：发如雪", "第4章：龙拳+双截棍") and single-hashtag + concert-artist fallback
+  const ch1 = extractSongFromBrowserContext({
+    site: 'douyin',
+    chapterTitle: '第1章：发如雪',
+    desc: '周杰伦2026时光机广州演唱会完整版 #周杰伦广州演唱会 #演出现场 #发如雪',
+  });
+  assert.deepEqual({ title: ch1.title, artist: ch1.artist, via: ch1.via }, { title: '发如雪', artist: '周杰伦', via: 'chapter' });
+
+  const ch4 = extractSongFromBrowserContext({
+    site: 'douyin',
+    chapterTitle: '第4章：龙拳+双截棍',
+    desc: '#周杰伦广州演唱会 #演出现场',
+  });
+  assert.equal(ch4.title, '龙拳');
+  assert.deepEqual(ch4.extraTitles, ['双截棍']);
+  assert.equal(ch4.artist, '周杰伦');
+
+  const singleHash = extractSongFromBrowserContext({
+    site: 'douyin',
+    desc: '周杰伦2026时光机广州演唱会完整版 #周杰伦广州演唱会 #演出现场 #发如雪',
+  });
+  assert.deepEqual({ title: singleHash.title, artist: singleHash.artist, via: singleHash.via }, { title: '发如雪', artist: '周杰伦', via: 'hashtag' });
+
   // Medley detection: extracts BOTH 《淘汰》 and 《简单爱》 from concert description
   const medley = extractSongFromBrowserContext({
     site: 'douyin',

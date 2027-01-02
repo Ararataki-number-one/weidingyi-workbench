@@ -580,9 +580,27 @@ export function createVideoLyricsAdapter({
   }
 
   function expireFinalLine(pos) {
-    if (syncStrategy === 'pinyin-live' && liveAnchored && pos > lines.at(-1).time + 6) {
+    if (syncStrategy !== 'pinyin-live' || !liveAnchored) return;
+    const now = Date.now();
+    const activeSong = songPool.find(s => s.lines === lines);
+    const staleMs = now - (lastAlignedAtMs || unanchoredSince);
+    // Auto-evict an unconfirmed blind-discovered song if no second Pinyin hit arrives within 9s (prevents wrong-song hijacks!)
+    if (activeSong?.discovered && (activeSong.confirmations || 1) < 2 && staleMs > 9000) {
+      songPool = songPool.filter(s => s !== activeSong);
       liveAnchored = false;
-      unanchoredSince = Date.now();
+      unanchoredSince = now;
+      lastAlignedIdx = -1;
+      if (!songPool.length) {
+        track = null;
+        lines = [];
+        mode = 'listening';
+        syncStrategy = 'rolling-discover';
+      }
+      return;
+    }
+    if (pos > lines.at(-1).time + 6 || staleMs > 18_000) {
+      liveAnchored = false;
+      unanchoredSince = now;
       lastAlignedIdx = -1;
     }
   }
@@ -605,11 +623,25 @@ export function createVideoLyricsAdapter({
       if (!song) {
         const lr = await lookupLyrics(hit.title, hit.artist);
         if (!current() || !lr?.lines?.length) return;
-        song = { title: hit.title, artist: lr.artist || hit.artist || '', source: lr.source, lines: lr.lines };
+        song = {
+          title: hit.title,
+          artist: lr.artist || hit.artist || '',
+          source: lr.source,
+          lines: lr.lines,
+          discovered: !fingerprint,
+          confirmations: 1,
+        };
       }
       const known = songPool.includes(song);
       const verify = rawText && alignRollingTextToLrc(rawText, song.lines, -1);
-      if (verify && verify.score >= 0.54) {
+      // Strict guard against false-positive blind discoveries (e.g. random rap song hijacking a #周杰伦 concert):
+      const hintNorm = norm(discoverArtistHint);
+      const artistNorm = norm(song.artist || hit.artist || '');
+      const artistMismatch = Boolean(hintNorm && artistNorm && !artistNorm.includes(hintNorm) && !hintNorm.includes(artistNorm));
+      const denseSong = song.lines.length > 70;
+      const minScore = known ? 0.54 : (artistMismatch ? 0.78 : denseSong ? 0.70 : 0.64);
+      const minMatched = known ? 3 : (artistMismatch || denseSong ? 6 : 5);
+      if (verify && verify.score >= minScore && verify.matched >= minMatched) {
         if (!known) songPool.push(song);
         selectPoolSong(song);
         anchorFromPinyinHit(verify, snap);
@@ -704,6 +736,8 @@ export function createVideoLyricsAdapter({
       }
       if (best) {
         if (winner) selectPoolSong(winner);
+        const curSong = songPool.find(s => s.lines === lines);
+        if (curSong) curSong.confirmations = (curSong.confirmations || 0) + 1;
         anchorFromPinyinHit(best, snap);
         return;
       }
@@ -1009,6 +1043,7 @@ export function createVideoLyricsAdapter({
     const title = String(raw.title || '').slice(0, 240);
     const desc = String(raw.desc || '').slice(0, 600);
     const musicTitle = String(raw.musicTitle || '').slice(0, 200);
+    const chapterTitle = String(raw.chapterTitle || '').slice(0, 120);
     const author = String(raw.author || '').slice(0, 120);
     const caption = String(raw.captionText || '').replace(/[\r\n\t]+/g, ' ').trim().slice(-180);
     const currentTime = Number.isFinite(Number(raw.currentTime)) ? Math.max(0, Number(raw.currentTime)) : 0;
@@ -1028,7 +1063,7 @@ export function createVideoLyricsAdapter({
     ) > 3.2;
 
     browserCtx = {
-      site, url, videoKey, title, desc, musicTitle, author, hashtags, mentions,
+      site, url, videoKey, title, desc, musicTitle, chapterTitle, author, hashtags, mentions,
       captionText: caption, currentTime, duration, playing, muted, playbackRate, receivedAt: now,
     };
     lastPlaying = playing;

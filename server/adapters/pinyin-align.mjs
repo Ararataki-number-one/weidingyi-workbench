@@ -370,15 +370,16 @@ export function extractSongFromBrowserContext(ctx = {}) {
   const rawTitle = cleanPiece(ctx.title || '');
   const rawDesc = cleanPiece(ctx.desc || '');
   const rawMusic = cleanPiece(ctx.musicTitle || '');
+  const rawChapter = cleanPiece(ctx.chapterTitle || '');
   const rawAuthor = cleanPiece(ctx.author || '').replace(/^@+/, '');
   const hashtags = Array.isArray(ctx.hashtags) ? ctx.hashtags.map(cleanPiece).filter(Boolean) : [];
   const mentions = Array.isArray(ctx.mentions) ? ctx.mentions.map(cleanPiece).filter(Boolean) : [];
 
-  const combined = [rawTitle, rawDesc, rawMusic, ...hashtags, ...mentions].filter(Boolean).join(' ');
+  const combined = [rawTitle, rawDesc, rawMusic, rawChapter, ...hashtags, ...mentions].filter(Boolean).join(' ');
   const isLiveOrCover = LIVE_COVER_RE.test(combined);
 
   const generic = s => GENERIC_DOUYIN_RE.test(s) || ORIGINAL_SOUND_RE.test(s)
-    || /^(?:[48]k|hd|1080p|60fps|高音质|高清|超清|无损|官方|完整版|现场|纯享|翻唱|演唱会|直拍|饭拍|live|mv|official|修复|中字|双语|歌词|版|视频|音乐|神级现场|[ ·\-])+$/i.test(s);
+    || /^(?:[48]k|hd|1080p|60fps|高音质|高清|超清|无损|官方|完整版|现场|演出现场|纯享|翻唱|演唱会|直拍|饭拍|live|mv|official|修复|中字|双语|歌词|版|视频|音乐|神级现场|前奏|开场|片头|片尾|介绍|聊天|互动|花絮|talking|intro|outro|encore|安可|总结|结尾|[ ·\-])+$/i.test(s);
   const tags = [...new Set([...hashtags, ...Array.from(combined.matchAll(/#([^\s#@《》「」【】，。！？,.!?]{2,20})/g), m => m[1])]
     .map(t => t.replace(/^#/, '').trim()).filter(t => t && !generic(t)))];
   const names = [...mentions, ...Array.from(combined.matchAll(/@([^\s#@《》「」【】，。！？,.!?]{2,18})/g), m => m[1])]
@@ -395,6 +396,15 @@ export function extractSongFromBrowserContext(ctx = {}) {
     return { title, artist: artists[0] || '', artists, extraTitles, confidence, via,
       isLiveOrCover: isLiveOrCover || extraTitles.length > 0 };
   };
+
+  // Strategy 0: Active player chapter bar (e.g. Douyin "第1章：发如雪" / "第4章：龙拳+双截棍", YouTube/Bilibili chapters)
+  if (rawChapter) {
+    const chBody = rawChapter.replace(/^第\s*\d+\s*章\s*[:：]\s*/, '').replace(/[《》「」【】]/g, '').trim();
+    const parts = chBody.split(/[+＋、/＆&]+/).map(p => p.trim()).filter(p => p.length >= 2 && p.length <= 36 && !generic(p));
+    if (parts.length) {
+      return result(parts[0], 'chapter', '', parts.slice(1, 3), 'high');
+    }
+  }
 
   const quotedSource = [rawDesc, rawTitle, ORIGINAL_SOUND_RE.test(rawMusic) ? '' : rawMusic].join(' ');
   const quoted = [...quotedSource.matchAll(/《([^》]{1,40})》|「([^」]{1,40})」|【([^】]{1,40})】/g)];
@@ -441,17 +451,19 @@ export function extractSongFromBrowserContext(ctx = {}) {
     }
   }
 
-  // Strategy 4: Douyin/Bilibili posts without 《》 that list explicit #artist and #song hashtags (e.g. "#汪苏泷 #埋葬冬天 #演唱会")
+  // Strategy 4: Douyin/Bilibili posts without 《》 that list explicit #artist and #song hashtags (e.g. "#汪苏泷 #埋葬冬天" or "#周杰伦广州演唱会 #发如雪")
   const cleanTags = tags.filter(t =>
-    t.length >= 2 && t.length <= 14 && !LIVE_COVER_RE.test(t) && !GENERIC_DOUYIN_RE.test(t) &&
-    !/^(?:我的|今日|每日|热门|推荐|音乐|歌曲|好听|单曲循环|怀旧|经典|神级|开口|宝藏|追星|日常|搞笑|情感|文案|治愈|氛围感|华语乐坛|流行音乐|音乐分享|好歌推荐|听歌|唱歌|华语经典|宝藏歌手|音乐现场)$/.test(t)
+    t.length >= 2 && t.length <= 14 && !LIVE_COVER_RE.test(t) && !GENERIC_DOUYIN_RE.test(t) && !generic(t) &&
+    !/^(?:我的|今日|每日|热门|推荐|音乐|歌曲|好听|单曲循环|怀旧|经典|神级|开口|宝藏|追星|日常|搞笑|情感|文案|治愈|氛围感|华语乐坛|流行音乐|音乐分享|好歌推荐|听歌|唱歌|华语经典|宝藏歌手|音乐现场|演出现场|嘉年华|完整版)$/.test(t)
   );
   if (cleanTags.length >= 2) {
     // Treat hashtags as hints until a real synchronized lyric is found.
+    const hintArtists = artistsFor([cleanTags[1]]);
+    const artist = hintArtists[0] || cleanTags[0];
     return {
       title: cleanTags[1],
-      artist: cleanTags[0],
-      artists: [cleanTags[0]],
+      artist,
+      artists: hintArtists.length ? hintArtists : [cleanTags[0]],
       extraTitles: [],
       candidateTags: cleanTags.slice(0, 4),
       isLiveOrCover: true,
@@ -459,7 +471,19 @@ export function extractSongFromBrowserContext(ctx = {}) {
       via: 'hashtag',
     };
   }
-  const [artistHint] = artistsFor([]);
+  const [artistHint] = artistsFor(cleanTags);
+  if (cleanTags.length === 1 && artistHint && artistHint.toLowerCase() !== cleanTags[0].toLowerCase()) {
+    return {
+      title: cleanTags[0],
+      artist: artistHint,
+      artists: [artistHint],
+      extraTitles: [],
+      candidateTags: cleanTags,
+      isLiveOrCover: true,
+      confidence: 'low',
+      via: 'hashtag',
+    };
+  }
   if (artistHint) {
     return { title: '', artist: artistHint, artists: [artistHint], extraTitles: [], isLiveOrCover: true, confidence: 'hint', via: 'artist-only' };
   }

@@ -38,6 +38,20 @@ function defaults() {
       quickDeskUrl: '', glancesUrl: '', farfieldUrl: '', portaUrl: '', ttydUrl: '',
     },
     antigravity: { lsAddress: '', csrfToken: '' },
+    musicBrain: {
+      enabled: true,
+      provider: 'auto',
+      geminiApiKey: '',
+      geminiBaseUrl: 'https://generativelanguage.googleapis.com',
+      geminiModel: 'gemini-2.5-flash',
+      openaiApiKey: '',
+      openaiBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      openaiModel: 'qwen-omni-turbo',
+      acrHost: '',
+      acrAccessKey: '',
+      acrAccessSecret: '',
+      desktopOverlay: true,
+    },
   };
 }
 
@@ -84,6 +98,31 @@ function merge(base, patch) {
       next[group][key] = value;
     }
   }
+  if ('musicBrain' in patch) {
+    check(object(patch.musicBrain), 'Invalid musicBrain');
+    next.musicBrain = { ...base.musicBrain };
+    for (const key of ['enabled', 'desktopOverlay']) {
+      if (Object.hasOwn(patch.musicBrain, key)) {
+        check(typeof patch.musicBrain[key] === 'boolean', 'Invalid ' + key);
+        next.musicBrain[key] = patch.musicBrain[key];
+      }
+    }
+    if (Object.hasOwn(patch.musicBrain, 'provider')) {
+      check(['auto', 'gemini', 'openai'].includes(patch.musicBrain.provider), 'Invalid provider');
+      next.musicBrain.provider = patch.musicBrain.provider;
+    }
+    for (const key of ['geminiApiKey', 'geminiBaseUrl', 'geminiModel', 'openaiApiKey', 'openaiBaseUrl', 'openaiModel', 'acrHost', 'acrAccessKey', 'acrAccessSecret']) {
+      if (!Object.hasOwn(patch.musicBrain, key)) continue;
+      const value = patch.musicBrain[key];
+      check(typeof value === 'string' && !/[\r\n\0]/.test(value), 'Invalid ' + key);
+      if (value && (key === 'geminiBaseUrl' || key === 'openaiBaseUrl')) {
+        let u;
+        try { u = new URL(value); } catch { check(false, 'Invalid ' + key); }
+        check(u.protocol === 'https:' || u.protocol === 'http:', 'Invalid ' + key);
+      }
+      next.musicBrain[key] = value.trim();
+    }
+  }
   return next;
 }
 
@@ -98,10 +137,28 @@ export function createConfig({ dataDir = defaultDataDir, config: overrides = {} 
 
   function publicConfig() {
     const { lsAddress, csrfToken } = config.antigravity;
-    return structuredClone({ ...config, antigravity: {
-      lsAddress: lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS || '',
-      hasCsrfToken: Boolean(csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN),
-    } });
+    const mb = config.musicBrain || {};
+    return structuredClone({
+      ...config,
+      antigravity: {
+        lsAddress: lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS || '',
+        hasCsrfToken: Boolean(csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN),
+      },
+      musicBrain: {
+        enabled: mb.enabled !== false,
+        provider: mb.provider || 'auto',
+        geminiBaseUrl: mb.geminiBaseUrl || 'https://generativelanguage.googleapis.com',
+        geminiModel: mb.geminiModel || 'gemini-2.5-flash',
+        hasGeminiApiKey: Boolean(mb.geminiApiKey || process.env.UNDEF_GEMINI_API_KEY || process.env.GEMINI_API_KEY),
+        openaiBaseUrl: mb.openaiBaseUrl || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        openaiModel: mb.openaiModel || 'qwen-omni-turbo',
+        hasOpenaiApiKey: Boolean(mb.openaiApiKey || process.env.UNDEF_AUDIO_API_KEY || process.env.DASHSCOPE_API_KEY),
+        acrHost: mb.acrHost || process.env.ACR_HOST || '',
+        acrAccessKey: mb.acrAccessKey || process.env.ACR_ACCESS_KEY || '',
+        hasAcrSecret: Boolean(mb.acrAccessSecret || process.env.ACR_ACCESS_SECRET),
+        desktopOverlay: mb.desktopOverlay !== false,
+      },
+    });
   }
   function saveConfig(patch) {
     const next = merge(config, patch);

@@ -13,6 +13,7 @@ import { decodeSignature, encodeSignature, generateSignature } from '../adapters
 import { cleanAsrText, fuzzySnapToLrc, searchSongByLyric } from '../adapters/asr-engine.mjs';
 import { alignRollingTextToLrc, extractSongFromBrowserContext, toPinyin } from '../adapters/pinyin-align.mjs';
 import { createVideoLyricsAdapter, extractSongFromTitle, findLyricIndex, isVideoMedia, parseLrc } from '../adapters/video-lyrics.mjs';
+import { createMusicBrain, encodeWav16k } from '../adapters/music-brain.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const plugin = readFileSync(new URL('../../integrations/nodelane-island/weidingyi_video_lyrics.lua', import.meta.url), 'utf8');
@@ -923,4 +924,218 @@ test('Windows JSON fallback uses IPv4 with or without a proxy and never escapes 
   proxy = 'http://localhost:1234';
   await request(url, options);
   assert.equal(calls[1].args[calls[1].args.indexOf('--proxy') + 1], proxy);
+});
+
+test('Music Brain encodes valid 16kHz WAV and identifies songs via Gemini Audio, Qwen-Omni, and ACRCloud', async () => {
+  const samples = new Int16Array(16000 * 3);
+  for (let i = 0; i < samples.length; i++) samples[i] = Math.round(Math.sin(i / 20) * 12000);
+  const wav = encodeWav16k(samples);
+  assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+  assert.equal(wav.readUInt32LE(24), 16000);
+  assert.equal(wav.length, 44 + samples.length * 2);
+
+  // 1. Gemini Native Audio
+  let lastUrl = '';
+  let lastBody = null;
+  const geminiBrain = createMusicBrain({
+    afpDir: join(tmpdir(), 'undef-no-afp'),
+    getConfig: () => ({ musicBrain: { enabled: true, provider: 'gemini', geminiApiKey: 'test-gemini-key', geminiModel: 'gemini-2.5-flash' } }),
+    fetchImpl: async (url, opts) => {
+      lastUrl = url;
+      lastBody = JSON.parse(opts.body);
+      return Response.json({
+        candidates: [{
+          content: {
+            parts: [{ text: '{"isMusic":true,"title":"《巴赫旧约》","artist":"汪苏泷","currentLine":"窗外摇曳着紫色的风铃","confidence":0.92}' }],
+          },
+        }],
+      });
+    },
+  });
+  const gHit = await geminiBrain.identifyWithAudioAi(samples, { hint: '钢琴版' });
+  assert.match(lastUrl, /gemini-2\.5-flash:generateContent\?key=test-gemini-key/);
+  assert.equal(lastBody.contents[0].parts[1].inlineData.mimeType, 'audio/wav');
+  assert.equal(gHit.matched, true);
+  assert.equal(gHit.source, 'audio-ai:gemini');
+  assert.equal(gHit.title, '巴赫旧约');
+  assert.equal(gHit.currentLine, '窗外摇曳着紫色的风铃');
+
+  // 2. OpenAI / Qwen-Omni Audio
+  const qwenBrain = createMusicBrain({
+    afpDir: join(tmpdir(), 'undef-no-afp'),
+    getConfig: () => ({ musicBrain: { enabled: true, provider: 'openai', openaiApiKey: 'sk-qwen-test', openaiModel: 'qwen-omni-turbo' } }),
+    fetchImpl: async (url, opts) => {
+      assert.equal(opts.headers.Authorization, 'Bearer sk-qwen-test');
+      const body = JSON.parse(opts.body);
+      assert.equal(body.model, 'qwen-omni-turbo');
+      assert.equal(body.messages[0].content[1].type, 'input_audio');
+      return Response.json({
+        choices: [{ message: { content: '```json\n{"isMusic":true,"title":"发如雪","artist":"周杰伦","currentLine":"红尘醉微醺的岁月","confidence":0.88}\n```' } }],
+      });
+    },
+  });
+  const qHit = await qwenBrain.identifyWithAudioAi(samples);
+  assert.equal(qHit.matched, true);
+  assert.equal(qHit.source, 'audio-ai:openai');
+  assert.equal(qHit.title, '发如雪');
+
+  // 3. ACRCloud Music + Humming fallback
+  let acrMode = 'music';
+  const acrBrain = createMusicBrain({
+    afpDir: join(tmpdir(), 'undef-no-afp'),
+    getConfig: () => ({ musicBrain: { enabled: true, acrHost: 'identify-cn-north-1.acrcloud.cn', acrAccessKey: 'ak', acrAccessSecret: 'secret' } }),
+    fetchImpl: async (url, opts) => {
+      assert.equal(url, 'https://identify-cn-north-1.acrcloud.cn/v1/identify');
+      assert.ok(opts.body instanceof FormData);
+      assert.equal(opts.body.get('access_key'), 'ak');
+      assert.ok(opts.body.get('signature'));
+      return Response.json(acrMode === 'music'
+        ? { status: { code: 0 }, metadata: { music: [{ title: '晴天', artists: [{ name: '周杰伦' }], play_offset_ms: 42500 }] } }
+        : { status: { code: 0 }, metadata: { humming: [{ title: '七里香', artists: [{ name: '周杰伦' }], score: 0.72 }] } });
+    },
+  });
+  const aMusic = await acrBrain.identifyWithAcrCloud(samples);
+  assert.equal(aMusic.matched, true);
+  assert.equal(aMusic.title, '晴天');
+  assert.equal(aMusic.offsetSec, 42.5);
+  acrMode = 'humming';
+  const aHum = await acrBrain.identifyWithAcrCloud(samples);
+  assert.equal(aHum.matched, true);
+  assert.equal(aHum.source, 'acrcloud-humming');
+  assert.equal(aHum.title, '七里香');
+  assert.equal(aHum.offsetSec, null);
+});
+
+test('Real-time Streaming Zipformer path uses 250ms chunks and anchors immediately with exact token timestamps', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 200_000 });
+  let streamMs = 0;
+  let streamCb = null;
+  let offlineCalls = 0;
+  const hub = createVideoLyricsAdapter({
+    mockAudioWorker: {
+      async startStream(ms, cb) { streamMs = ms; streamCb = cb; },
+      async stopStream() {},
+      close() {},
+    },
+    mockTranscribe: async () => { offlineCalls++; return ''; },
+    mockStreamingSession: () => {
+      let text = '';
+      return {
+        reset() { text = ''; },
+        acceptInt16(_samples, endedAt) {
+          text = '我说了所有的谎';
+          return {
+            text,
+            tokens: [...text],
+            timestamps: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7],
+            changed: true,
+            streamStartWallMs: endedAt - 750,
+            lastTokenSec: 0.7,
+            lastTokenWallMs: endedAt - 50,
+            fedSec: 0.75,
+          };
+        },
+      };
+    },
+    mockFetchLyrics: async () => lyrics(verse),
+  });
+  t.after(() => hub.close());
+
+  await hub.ingestBrowserContext({ videoKey: 'stream-1', site: 'douyin', playing: true, desc: '现场《淘汰》', currentTime: 0 });
+  assert.equal(streamMs, 250);
+  assert.ok(typeof streamCb === 'function');
+  const pcmBase64 = Buffer.alloc(4000 * 2, 1).toString('base64');
+  t.mock.timers.tick(250);
+  streamCb({ ok: true, startedAt: Date.now() - 250, endedAt: Date.now(), rms: 0.15, pcmBase64 });
+  const st = await hub.getState();
+  assert.equal(st.anchored, true);
+  assert.equal(st.currentLine, '我说了所有的谎'); // exact 4.90s right as last token finishes (50ms ago)
+  assert.equal(st.positionSec, 4.9);
+  assert.equal(offlineCalls, 0); // Fast path locked without blocking on SenseVoiceSmall!
+  t.mock.timers.tick(150);
+  assert.equal((await hub.getState()).currentLine, '你全都相信'); // transitions smoothly at 5.05s!
+});
+
+test('Hub brain & overlay routes mask secrets, preserve keys on partial update, and fall back to Audio AI', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'undef-brain-'));
+  const mockWorker = {
+    async capture() {
+      const pcm = Buffer.alloc(16000 * 3 * 2, 1);
+      return { ok: true, startedAt: Date.now() - 3000, endedAt: Date.now(), sampleRate: 16000, samples: 48000, rms: 0.2, pcmBase64: pcm.toString('base64') };
+    },
+    async readLiveCaptions() { return { ok: true, running: false, text: '' }; },
+    async controlLiveCaptions() { return { ok: true, running: false }; },
+    close() {},
+  };
+  const server = createServer({
+    dataDir: dir, codexHome: dir, antigravityHome: dir, background: false,
+    mockMedia: { nowPlaying: () => ({ available: false }), control: async () => ({ ok: true }) },
+    mockAudioWorker: mockWorker,
+    mockRecognize: async () => ({ matched: false }),
+    mockAfp: async () => ({ matched: false }),
+    mockAudioAi: async () => ({
+      matched: true, source: 'audio-ai:gemini', title: '巴赫旧约', artist: '汪苏泷',
+      currentLine: '窗外摇曳着紫色的风铃', confidence: 0.93,
+    }),
+    mockFetchLyrics: async () => ({
+      source: 'netease',
+      lines: [
+        { time: 10, text: '窗外摇曳着紫色的风铃' },
+        { time: 15, text: '像你清脆在耳边的声音' },
+        { time: 20, text: '这世界太大太喧嚣' },
+        { time: 25, text: '幸好有你陪着我走' },
+      ],
+    }),
+  });
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/';
+
+  // 1. Save Gemini key via PUT /api/media/video-lyrics/brain -> masked in /api/config!
+  const saved = await (await fetch(base + 'media/video-lyrics/brain', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'gemini', geminiApiKey: 'super-secret-key', geminiModel: 'gemini-2.5-flash' }),
+  })).json();
+  assert.equal(saved.ok, true);
+  assert.equal(saved.musicBrain.hasGeminiApiKey, true);
+  assert.equal(saved.musicBrain.geminiApiKey, undefined);
+
+  const pubCfg = await (await fetch(base + 'config')).json();
+  assert.equal(pubCfg.musicBrain.hasGeminiApiKey, true);
+  assert.equal(pubCfg.musicBrain.geminiApiKey, undefined);
+
+  // 2. Partial update without geminiApiKey preserves the saved secret
+  await fetch(base + 'media/video-lyrics/brain', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ geminiModel: 'gemini-2.5-pro' }),
+  });
+  assert.equal(server.hub.config.musicBrain.geminiApiKey, 'super-secret-key');
+  assert.equal(server.hub.config.musicBrain.geminiModel, 'gemini-2.5-pro');
+
+  // 3. Overlay route toggles desktopOverlay cleanly
+  const ov = await (await fetch(base + 'media/video-lyrics/overlay', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'show' }),
+  })).json();
+  assert.equal(ov.ok, true);
+  assert.equal(ov.desktopOverlay, true);
+
+  // 4. Manual recognize falls back to Audio AI when Shazam + NetEase AFP miss, and locks immediately via currentLine!
+  const rec = await (await fetch(base + 'media/video-lyrics/recognize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })).json();
+  assert.equal(rec.mode, 'lyrics');
+  assert.equal(rec.track.title, '巴赫旧约');
+  assert.equal(rec.anchored, true);
+  assert.ok(['窗外摇曳着紫色的风铃', '像你清脆在耳边的声音'].includes(rec.currentLine));
 });

@@ -186,6 +186,15 @@ local function toggle_captions(running)
     end)
 end
 
+local function overlay_cmd(action, position, hint_text)
+    local body = position
+        and string.format('{"action":"%s","position":"%s"}', action, position)
+        or string.format('{"action":"%s"}', action)
+    post("overlay-" .. action, "/overlay", body, function()
+        if act and hint_text then act:set { hint = hint_text } end
+    end)
+end
+
 local function sync_auto_setting()
     local want = cfg.auto_recognize ~= false
     if last_auto_synced == want then return end
@@ -206,8 +215,21 @@ local function build_view(s)
     local line = clean_line(s.currentLine)
     local caption = clean_line(s.caption)
 
+    local overlay_on = s.desktopOverlay == true
     local compact_text
-    if mode == "listening" then
+    if overlay_on then
+        -- When the BetterLyrics-style floating desktop lyrics overlay is active,
+        -- keep the taskbar Island capsule crisp and compact (song badge only, zero cramped scrolling).
+        if mode == "listening" then
+            compact_text = "识曲中…"
+        elseif mode == "captions" then
+            compact_text = "实时字幕"
+        elseif title ~= "" then
+            compact_text = truncate_utf8(title, 10)
+        else
+            compact_text = "桌面歌词"
+        end
+    elseif mode == "listening" then
         compact_text = "视频识曲中…"
     elseif mode == "lyrics" then
         if cfg.compact_lyrics ~= false and line ~= "" then
@@ -242,8 +264,8 @@ local function build_view(s)
             style = "title",
             color = (mode == "lyrics" or mode == "asr") and accent or nil,
             transition = "none",
-            frame = { min_w = 40, max_w = 156, h = 20 },
-            scroll = { mode = "bounce", delay_ms = 500, end_delay_ms = 500 },
+            frame = { min_w = 36, max_w = overlay_on and 108 or 156, h = 20 },
+            scroll = overlay_on and nil or { mode = "bounce", delay_ms = 500, end_delay_ms = 500 },
         }),
     }
 
@@ -312,6 +334,21 @@ local function build_view(s)
         body_rows[#body_rows + 1] = ui.text(msg, { style = "caption", color = C.text.secondary })
     end
 
+    local overlay_btns = { spacing = 4 }
+    overlay_btns[#overlay_btns + 1] = action_btn("vl-ov-toggle", overlay_on and "隐藏浮窗" or "桌面歌词", function()
+        overlay_cmd(overlay_on and "hide" or "show", nil, overlay_on and "已隐藏桌面浮窗" or "已开启桌面浮窗")
+    end)
+    overlay_btns[#overlay_btns + 1] = action_btn("vl-ov-lock", "解锁/穿透", function()
+        overlay_cmd("toggle_lock", nil, "已切换鼠标穿透")
+    end)
+    overlay_btns[#overlay_btns + 1] = action_btn("vl-ov-top", "置顶", function()
+        overlay_cmd("position", "top", "浮窗已移至屏幕顶部")
+    end)
+    overlay_btns[#overlay_btns + 1] = action_btn("vl-ov-bot", "置底", function()
+        overlay_cmd("position", "bottom", "浮窗已移至任务栏上方")
+    end)
+    body_rows[#body_rows + 1] = ui.hstack(overlay_btns)
+
     local buttons = { spacing = 4 }
     buttons[#buttons + 1] = action_btn("vl-rec", "重新识曲", trigger_recognize, accent)
     if mode == "lyrics" then
@@ -368,6 +405,7 @@ local function apply_state(data)
     local fast = data.mode == "lyrics" or data.mode == "asr" or data.mode == "captions" or data.mode == "listening"
     reschedule(fast and 250 or 1800)
     local accent = C.adaptive(cfg.accent or "#FF6B9D")
+    data.desktopOverlay = data.desktopOverlay == true
     data.hint = act and act.state.hint or ""
     if not act then
         act = island.activity {

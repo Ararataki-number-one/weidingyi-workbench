@@ -214,6 +214,45 @@ export function islandHub(main) {
         <button id="rec-video-lyrics" class="action" title="立即通过系统内录识别当前视频歌曲并同步歌词">${icon('play')} 视频听歌识曲</button>
         ${desktop ? `<button id="open-ext-dir" class="action" title="打开 Edge/Chrome 浏览器视频歌词扩展目录">${icon('open')} 浏览器歌词扩展</button>` : '<small>启停与安装插件请使用桌面端</small>'}</div>
     </section>
+    <section class="hub-panel" id="lyrics-brain-panel">
+      <div class="row wrap">
+        <h2>${icon('play')} 桌面悬浮歌词 & AI 真人听歌大脑</h2>
+        <div class="tools wrap" id="brain-chips"><span class="hub-chip">检测 4 轨听歌引擎…</span></div>
+      </div>
+      <div class="hub-line wrap" id="overlay-controls">
+        <button id="ov-toggle" class="action">切换桌面浮窗</button>
+        <button id="ov-lock" class="action" title="快捷键 Ctrl+Alt+L 随时切换鼠标穿透">锁定/解锁穿透 (Ctrl+Alt+L)</button>
+        <button id="ov-bottom" class="action">任务栏上方</button>
+        <button id="ov-top" class="action">屏幕顶部</button>
+        <button id="install-afp" class="action" hidden>安装网易云识曲</button>
+        <button id="install-asr" class="action" hidden>安装离线语音/人声分离</button>
+      </div>
+      <details id="brain-config-box">
+        <summary style="cursor:pointer;color:var(--sub);font-size:13px;padding:4px 0">配置云端 AI 真人听歌大脑（Gemini 原生音频 / 通义千问 Qwen-Omni / ACRCloud 哼唱，纯钢琴翻唱与无标签现场也能秒认）</summary>
+        <form id="brain-form" class="hub-fields" style="margin-top:10px">
+          <label>音频大脑引擎
+            <select name="provider">
+              <option value="auto">自动优先（Gemini / Qwen-Omni）</option>
+              <option value="gemini">Gemini Native Audio (gemini-2.5-flash)</option>
+              <option value="openai">OpenAI 兼容 / 阿里通义 Qwen-Omni</option>
+            </select>
+          </label>
+          <label>Gemini API Key <input type="password" name="geminiApiKey" autocomplete="off" placeholder="AIza...（留空保持已存 Key）"></label>
+          <label>Gemini 模型 <input type="text" name="geminiModel" placeholder="gemini-2.5-flash"></label>
+          <label>Gemini Base URL <input type="url" name="geminiBaseUrl" placeholder="https://generativelanguage.googleapis.com"></label>
+          <label>通义千问 / OpenAI 音频 Key <input type="password" name="openaiApiKey" autocomplete="off" placeholder="sk-...（留空保持已存 Key）"></label>
+          <label>音频模型名 <input type="text" name="openaiModel" placeholder="qwen-omni-turbo"></label>
+          <label>音频 API Base URL <input type="url" name="openaiBaseUrl" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"></label>
+          <label>ACRCloud Host（旋律/哼唱）<input type="text" name="acrHost" placeholder="identify-cn-north-1.acrcloud.cn"></label>
+          <label>ACRCloud Access Key <input type="text" name="acrAccessKey" placeholder="Access Key"></label>
+          <label>ACRCloud Secret <input type="password" name="acrAccessSecret" autocomplete="off" placeholder="Secret（留空保持已存）"></label>
+          <div class="hub-line wrap">
+            <button type="submit" class="primary">保存 AI 听歌配置</button>
+            <small id="brain-save-msg" role="status"></small>
+          </div>
+        </form>
+      </details>
+    </section>
     <div class="row wrap"><h2>外观与行为</h2><div class="tools"><small id="island-save" role="status">读取配置中…</small>
       ${btn('sync-config', 'refresh', '同步配置')}</div></div>
     <div id="island-console"></div>
@@ -228,8 +267,113 @@ export function islandHub(main) {
   const panel = find('#island-console'), status = find('#island-save');
   const search = find('#store-query'), store = find('#store-status');
   const sync = find('[data-act="sync-config"]'), refresh = find('[data-act="sync-store"]');
-  let installed, catalog;
+  let installed, catalog, lyricsState = null;
   paintIsland();
+
+  async function refreshLyricsBrain() {
+    try {
+      const [vl, cfg] = await Promise.all([api('media/video-lyrics'), api('config')]);
+      if (!root.isConnected) return;
+      lyricsState = vl;
+      const asr = vl?.asr || {};
+      const brain = vl?.brain || {};
+      const mb = cfg?.musicBrain || {};
+      const chip = (label, ok) => `<span class="hub-chip ${ok ? 'is-live' : ''}">${esc(label)}</span>`;
+      find('#brain-chips').innerHTML = [
+        chip(vl?.desktopOverlay ? '桌面浮窗：开启' : '桌面浮窗：关闭', Boolean(vl?.desktopOverlay)),
+        chip(asr.streamingInstalled ? '流式 Zipformer 19ms' : '流式模型未装', Boolean(asr.streamingInstalled)),
+        chip(asr.uvrInstalled ? 'UVR 人声分离' : 'UVR 未装', Boolean(asr.uvrInstalled)),
+        chip(brain.afpInstalled ? '网易云 AFP' : '网易云未装', Boolean(brain.afpInstalled)),
+        chip(brain.audioAiConfigured ? `AI 音频(${brain.audioAiProvider})` : 'AI 音频未配 Key', Boolean(brain.audioAiConfigured)),
+        chip(brain.acrCloudConfigured ? 'ACRCloud 哼唱' : 'ACRCloud 未配', Boolean(brain.acrCloudConfigured)),
+      ].join('');
+      const toggleBtn = find('#ov-toggle');
+      if (toggleBtn) toggleBtn.textContent = vl?.desktopOverlay ? '隐藏桌面浮窗' : '开启桌面浮窗';
+      const afpBtn = find('#install-afp');
+      if (afpBtn) afpBtn.hidden = Boolean(brain.afpInstalled);
+      const asrBtn = find('#install-asr');
+      if (asrBtn) asrBtn.hidden = Boolean(asr.installed && asr.streamingInstalled && asr.uvrInstalled);
+      const form = find('#brain-form');
+      if (form && !form.dataset.hydrated) {
+        form.dataset.hydrated = '1';
+        form.elements.provider.value = mb.provider || 'auto';
+        form.elements.geminiModel.value = mb.geminiModel || 'gemini-2.5-flash';
+        form.elements.geminiBaseUrl.value = mb.geminiBaseUrl || 'https://generativelanguage.googleapis.com';
+        form.elements.openaiModel.value = mb.openaiModel || 'qwen-omni-turbo';
+        form.elements.openaiBaseUrl.value = mb.openaiBaseUrl || 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+        form.elements.acrHost.value = mb.acrHost || '';
+        form.elements.acrAccessKey.value = mb.acrAccessKey || '';
+        if (mb.hasGeminiApiKey) form.elements.geminiApiKey.placeholder = '已配置 Gemini Key（留空保持不变）';
+        if (mb.hasOpenaiApiKey) form.elements.openaiApiKey.placeholder = '已配置音频 API Key（留空保持不变）';
+        if (mb.hasAcrSecret) form.elements.acrAccessSecret.placeholder = '已配置 ACRCloud Secret（留空保持不变）';
+      }
+    } catch {}
+  }
+
+  async function callOverlay(action, position) {
+    try {
+      const payload = position ? { action, position } : { action };
+      await api('media/video-lyrics/overlay', 'POST', payload);
+      toast(action === 'show' ? '已开启桌面悬浮歌词' : action === 'hide' ? '已隐藏桌面悬浮歌词'
+        : action === 'toggle_lock' ? '已切换鼠标穿透状态' : `桌面歌词已移至${position === 'top' ? '屏幕顶部' : '任务栏上方'}`);
+      refreshLyricsBrain();
+    } catch (err) {
+      report(err);
+    }
+  }
+  find('#ov-toggle').onclick = () => callOverlay(lyricsState?.desktopOverlay ? 'hide' : 'show');
+  find('#ov-lock').onclick = () => callOverlay('toggle_lock');
+  find('#ov-bottom').onclick = () => callOverlay('position', 'bottom');
+  find('#ov-top').onclick = () => callOverlay('position', 'top');
+  find('#install-afp').onclick = async ({ currentTarget: button }) => {
+    button.disabled = true;
+    toast('正在下载网易云音频指纹引擎 (afp.wasm)…');
+    try {
+      await api('media/video-lyrics/afp/install', 'POST', {});
+      toast('网易云音频指纹识曲已就绪');
+      refreshLyricsBrain();
+    } catch (err) { report(err); } finally { button.disabled = false; }
+  };
+  find('#install-asr').onclick = async ({ currentTarget: button }) => {
+    button.disabled = true;
+    toast('正在后台下载流式 Zipformer + UVR 人声分离模型…');
+    try {
+      await api('media/video-lyrics/asr/install', 'POST', {});
+      toast('本地流式听歌与人声分离模型已就绪');
+      refreshLyricsBrain();
+    } catch (err) { report(err); } finally { button.disabled = false; }
+  };
+  find('#brain-form').onsubmit = async e => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const msg = find('#brain-save-msg');
+    msg.textContent = '保存中…';
+    const payload = {
+      provider: form.elements.provider.value,
+      geminiModel: form.elements.geminiModel.value.trim(),
+      geminiBaseUrl: form.elements.geminiBaseUrl.value.trim(),
+      openaiModel: form.elements.openaiModel.value.trim(),
+      openaiBaseUrl: form.elements.openaiBaseUrl.value.trim(),
+      acrHost: form.elements.acrHost.value.trim(),
+      acrAccessKey: form.elements.acrAccessKey.value.trim(),
+    };
+    if (form.elements.geminiApiKey.value.trim()) payload.geminiApiKey = form.elements.geminiApiKey.value.trim();
+    if (form.elements.openaiApiKey.value.trim()) payload.openaiApiKey = form.elements.openaiApiKey.value.trim();
+    if (form.elements.acrAccessSecret.value.trim()) payload.acrAccessSecret = form.elements.acrAccessSecret.value.trim();
+    try {
+      await api('media/video-lyrics/brain', 'PUT', payload);
+      form.elements.geminiApiKey.value = '';
+      form.elements.openaiApiKey.value = '';
+      form.elements.acrAccessSecret.value = '';
+      form.dataset.hydrated = '';
+      msg.textContent = '已保存并即时生效';
+      toast('AI 真人听歌大脑配置已保存');
+      refreshLyricsBrain();
+    } catch (err) {
+      msg.textContent = '保存失败';
+      report(err);
+    }
+  };
 
   function renderStore() {
     if (!catalog) return;
@@ -331,5 +475,6 @@ export function islandHub(main) {
   }
   load();
   fetchStore();
+  refreshLyricsBrain();
   return () => window.removeEventListener('focus', load);
 }

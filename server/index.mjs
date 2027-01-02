@@ -245,12 +245,20 @@ export function createServer(options = {}) {
   const videoLyrics = createVideoLyricsAdapter({
     media,
     fetchImpl: options.fetchImpl,
+    getConfig: () => config,
+    getPort,
     mockAudioWorker: options.mockAudioWorker,
     mockRecognize: options.mockRecognize,
     mockFetchLyrics: options.mockFetchLyrics,
     mockTranscribe: options.mockTranscribe,
+    mockStreamingSession: options.mockStreamingSession,
     mockLyricSearch: options.mockLyricSearch,
-    asrDir: options.asrDir,
+    mockAfp: options.mockAfp,
+    mockAudioAi: options.mockAudioAi,
+    mockAcrCloud: options.mockAcrCloud,
+    asrDir: options.asrDir ?? (options.mockAudioWorker ? join(dataDir, 'empty-asr') : undefined),
+    afpDir: options.afpDir ?? (options.mockAudioWorker ? join(dataDir, 'empty-afp') : undefined),
+    disableOverlay: options.disableOverlay ?? Boolean(options.mockAudioWorker),
   });
   const { weather } = createWeatherAdapter(options);
   const updater = createUpdaterAdapter({ ...options, emit });
@@ -742,12 +750,24 @@ export function createServer(options = {}) {
           return reply({ ok: true, path: found });
         }
         case '/api/media/video-lyrics/config':
+          if (typeof body.desktopOverlay === 'boolean' && access.local) {
+            try { saveConfig({ musicBrain: { desktopOverlay: body.desktopOverlay } }); } catch {}
+          }
           return reply(videoLyrics.updateConfig(body));
+        case '/api/media/video-lyrics/overlay':
+          if (!access.local) fail(403, 'Desktop overlay control is local only');
+          if (body.action === 'show' || body.action === 'hide') {
+            try { saveConfig({ musicBrain: { desktopOverlay: body.action === 'show' } }); } catch {}
+          }
+          return reply(videoLyrics.controlOverlay(body));
         case '/api/media/video-lyrics/captions':
           return reply(await videoLyrics.controlCaptions(body.action));
         case '/api/media/video-lyrics/asr/install':
           if (!access.local) fail(403, 'ASR install is local only');
           return reply(await videoLyrics.installAsr());
+        case '/api/media/video-lyrics/afp/install':
+          if (!access.local) fail(403, 'AFP install is local only');
+          return reply(await videoLyrics.installAfp());
         case '/api/auth/regenerate':
           if (!access.local) fail(403, 'Regeneration is local only');
           auth.regenerate();
@@ -799,8 +819,25 @@ export function createServer(options = {}) {
     if (method === 'PUT' && path === '/api/state/desktop') {
       return reply(update('desktop', db.setState('desktop', body)));
     }
+    if (method === 'PUT' && path === '/api/media/video-lyrics/brain') {
+      if (!access.local) fail(403, 'Music brain settings are local only');
+      const patch = {};
+      for (const key of ['enabled', 'desktopOverlay', 'provider', 'geminiBaseUrl', 'geminiModel', 'openaiBaseUrl', 'openaiModel', 'acrHost', 'acrAccessKey']) {
+        if (Object.hasOwn(body, key)) patch[key] = body[key];
+      }
+      // Preserve saved secrets when UI submits empty strings unless explicitly cleared via clear* flags
+      for (const [key, clearKey] of [['geminiApiKey', 'clearGeminiApiKey'], ['openaiApiKey', 'clearOpenaiApiKey'], ['acrAccessSecret', 'clearAcrSecret']]) {
+        if (body[clearKey] === true) patch[key] = '';
+        else if (typeof body[key] === 'string' && body[key].trim()) patch[key] = body[key].trim();
+      }
+      const nextPub = saveConfig({ musicBrain: patch });
+      if (typeof patch.desktopOverlay === 'boolean') {
+        videoLyrics.updateConfig({ desktopOverlay: patch.desktopOverlay });
+      }
+      return reply({ ok: true, musicBrain: nextPub.musicBrain, brain: videoLyrics.brainStatus() });
+    }
     if (method === 'PUT' && path === '/api/config') {
-      if (!access.local && ['host', 'port', 'sidecars', 'antigravity', 'deskboxBoxes'].some(k => Object.hasOwn(body, k)))
+      if (!access.local && ['host', 'port', 'sidecars', 'antigravity', 'deskboxBoxes', 'musicBrain'].some(k => Object.hasOwn(body, k)))
         fail(403, 'Edit network, credential and folder settings on the local Hub');
       const result = saveConfig(body);
       if (body.deskboxBoxes) changedBoxes();

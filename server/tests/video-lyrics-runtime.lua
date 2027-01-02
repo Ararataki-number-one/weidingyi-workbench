@@ -87,6 +87,14 @@ actions[2].click() -- -0.5s
 actions[4].click() -- 实时字幕
 assert(#posts >= 4) -- initial auto sync + 3 button clicks
 
+-- Deliver lyrics payload with BetterLyrics-style desktopOverlay enabled
+poll_cb()
+reply_cb({ status = 200, body = fixtures.lyrics:gsub('"mode":"lyrics"', '"mode":"lyrics","desktopOverlay":true') })
+assert(contains(act_view.compact, "起风了"))
+assert(not contains(act_view.compact, "我曾难自拔于世界之大"))
+assert(contains(act_view.expanded, "隐藏浮窗"))
+assert(contains(act_view.expanded, "解锁/穿透"))
+
 -- Switch to Live Captions fallback
 poll_cb()
 reply_cb({ status = 200, body = fixtures.captions })

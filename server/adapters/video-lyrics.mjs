@@ -393,22 +393,33 @@ export function createVideoLyricsAdapter({
   mockLyricSearch,
   mockAfp,
   mockAudioAi,
+  mockAgyCli,
   mockAcrCloud,
   asrDir,
   afpDir,
+  agyExecutable,
   disableOverlay,
 } = {}) {
   const worker = mockAudioWorker || createAudioWorker();
   const recognizeFn = mockRecognize || ((samples, opts) => recognizeSamples(samples, { fetchImpl, ...opts }));
   const lyricsFn = mockFetchLyrics || ((t, a, hints) => fetchSyncedLyrics(t, a, fetchImpl, hints));
   const asr = createAsrEngine({ asrDir, mockTranscribe, mockStreamingSession });
-  const musicBrain = createMusicBrain({ afpDir, getConfig, fetchImpl, mockAfp, mockAudioAi, mockAcrCloud });
+  const musicBrain = createMusicBrain({
+    afpDir,
+    agyExecutable: agyExecutable !== undefined ? agyExecutable : (mockAudioWorker ? false : undefined),
+    getConfig,
+    fetchImpl,
+    mockAfp,
+    mockAudioAi,
+    mockAgyCli,
+    mockAcrCloud,
+  });
   const lyricSearchFn = mockLyricSearch || ((text, opts) => searchSongByLyric(text, { fetchImpl, ...opts }));
   const lyricsCache = new Map();
 
   const useAfp = () => Boolean(mockAfp || (!mockRecognize && !mockAudioWorker && musicBrain.isAfpInstalled()));
   const useCloudBrain = () => Boolean(
-    mockAudioAi || mockAcrCloud || (!mockAudioWorker && (musicBrain.status().audioAiConfigured || musicBrain.status().acrCloudConfigured)),
+    mockAudioAi || mockAgyCli || mockAcrCloud || (!mockAudioWorker && (musicBrain.status().audioAiConfigured || musicBrain.status().acrCloudConfigured)),
   );
   function recognizeFingerprintParallel(samples, opts = {}) {
     return raceMatched([
@@ -783,7 +794,8 @@ export function createVideoLyricsAdapter({
   function tryCloudBrain(token, gen, snap) {
     if (!useCloudBrain()) return;
     const now = Date.now();
-    if (ringTotalSamples < 40000 || discovery.cloudAttempts >= 2 || now - discovery.lastCloud < 7000) return;
+    const minInterval = musicBrain.status().audioAiProvider === 'agy' ? 12_000 : 7000;
+    if (ringTotalSamples < 40000 || discovery.cloudAttempts >= 2 || now - discovery.lastCloud < minInterval) return;
     discovery.cloudAttempts++;
     discovery.lastCloud = now;
     const session = discovery;
@@ -1743,6 +1755,7 @@ export function createVideoLyricsAdapter({
   function warmup() {
     if (closed) return false;
     if (desktopOverlay && overlaySupported) ensureOverlaySpawned();
+    musicBrain.warmup();
     return asr.warmup();
   }
 
@@ -1752,6 +1765,7 @@ export function createVideoLyricsAdapter({
     stopRollingLock();
     stopOverlay();
     streamSession = null;
+    musicBrain.close();
     asr.close();
     worker.close();
   }

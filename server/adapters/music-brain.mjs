@@ -1,16 +1,18 @@
 // Multi-Ear Music Recognition Brain — GPL-3.0-only
 // 1) Local NetEase Cloud Music AFP (afp.wasm runtime sidecar -> interface.music.163.com/api/music/audio/match)
-// 2) Cloud Multimodal Audio AI (Gemini Native Audio / OpenAI-compatible Qwen-Omni / GPT-4o Audio)
+// 2) Zero-Key Antigravity CLI Multimodal Ear (pre-warmed `agy --model gemini-helium-low` stream-json worker!)
+// 3) Cloud Multimodal Audio AI (Gemini Native Audio / OpenAI-compatible Qwen-Omni / GPT-4o Audio)
 //    — understands live concerts, piano/guitar covers, humming, remixes, and current lyric line like a human!
-// 3) Cloud ACRCloud Music + Humming + Live API (HMAC-SHA1 signed multipart /v1/identify)
+// 4) Cloud ACRCloud Music + Humming + Live API (HMAC-SHA1 signed multipart /v1/identify)
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
 
@@ -19,6 +21,35 @@ const execFileAsync = promisify(execFile);
 export function defaultAfpDir() {
   const base = process.env.LOCALAPPDATA || join(homedir(), '.undef');
   return join(base, 'SymHub', 'sidecars', 'afp');
+}
+
+export function defaultAgyBrainDir() {
+  const base = process.env.LOCALAPPDATA || join(homedir(), '.undef');
+  return join(base, 'SymHub', 'sidecars', 'agy-brain');
+}
+
+function findAgyBinary(executable) {
+  if (executable === false) return null;
+  const candidates = [];
+  if (executable) candidates.push(executable);
+  else {
+    const paths = (process.env.PATH || '').split(delimiter).map(d => d.replace(/^"|"$/g, ''));
+    if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+      paths.push(join(process.env.LOCALAPPDATA, 'agy', 'bin'));
+    }
+    for (const dir of paths.filter(isAbsolute)) {
+      candidates.push(join(dir, process.platform === 'win32' ? 'agy.exe' : 'agy'));
+    }
+  }
+  for (const path of candidates) {
+    if (!isAbsolute(path)) continue;
+    try {
+      if (!statSync(path).isFile()) continue;
+      if (/\.[cm]?js$/i.test(path)) return { command: process.execPath, args: [path] };
+      if (process.platform !== 'win32' || /\.exe$/i.test(path)) return { command: path, args: [] };
+    } catch {}
+  }
+  return null;
 }
 
 // Encode 16kHz mono Int16 PCM into a standard 44-byte RIFF WAV buffer (~110KB for 3.5s)
@@ -74,15 +105,104 @@ const AUDIO_AI_PROMPT = [
 
 export function createMusicBrain({
   afpDir = defaultAfpDir(),
+  agyBrainDir = defaultAgyBrainDir(),
+  agyExecutable,
   getConfig = () => ({}),
   fetchImpl = globalThis.fetch,
   mockAfp,
   mockAudioAi,
+  mockAgyCli,
   mockAcrCloud,
 } = {}) {
   let afpEncoder = null;
   let afpFailed = false;
   let afpInstalling = null;
+  let closed = false;
+
+  const agyBin = mockAgyCli ? { command: 'mock', args: [] } : findAgyBinary(agyExecutable);
+  let agyWorker = null; // { proc, model, readyPromise, ready, pending, idleTimer }
+  let agyInflight = false;
+
+  function killAgyWorker(w = agyWorker) {
+    if (!w) return;
+    if (agyWorker === w) agyWorker = null;
+    clearTimeout(w.idleTimer);
+    if (w.pending) {
+      const p = w.pending;
+      w.pending = null;
+      clearTimeout(p.timer);
+      p.resolve(null);
+    }
+    try { w.proc.stdin.end(); } catch {}
+    const p = w.proc;
+    const t = setTimeout(() => { try { if (p.exitCode === null) p.kill(); } catch {} }, 800);
+    t.unref?.();
+  }
+
+  function spawnWarmAgyWorker(model) {
+    if (closed || !agyBin || mockAgyCli) return null;
+    if (agyWorker && agyWorker.model === model && agyWorker.proc.exitCode === null) return agyWorker;
+    if (agyWorker) killAgyWorker(agyWorker);
+    try { mkdirSync(agyBrainDir, { recursive: true }); } catch {}
+    const args = [
+      ...agyBin.args,
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--model', model || 'gemini-helium-low',
+      '--mode', 'auto',
+      '--disable-slash-commands',
+    ];
+    const proc = spawn(agyBin.command, args, {
+      cwd: agyBrainDir,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const w = { proc, model: model || 'gemini-helium-low', ready: false, pending: null, idleTimer: null, readyPromise: null };
+    const touchIdle = () => {
+      clearTimeout(w.idleTimer);
+      w.idleTimer = setTimeout(() => { if (!w.pending) killAgyWorker(w); }, 5 * 60_000);
+      w.idleTimer.unref?.();
+    };
+    w.touchIdle = touchIdle;
+    touchIdle();
+    w.readyPromise = new Promise(resolve => {
+      const bootTimer = setTimeout(() => resolve(false), 18_000);
+      bootTimer.unref?.();
+      const rl = createInterface({ input: proc.stdout });
+      rl.on('line', line => {
+        let ev;
+        try { ev = JSON.parse(line); } catch { return; }
+        if (ev.event === 'init') {
+          w.ready = true;
+          clearTimeout(bootTimer);
+          resolve(true);
+        } else if (ev.event === 'result' && w.pending) {
+          const p = w.pending;
+          w.pending = null;
+          clearTimeout(p.timer);
+          p.resolve(ev.result);
+        }
+      });
+      proc.once('exit', () => {
+        clearTimeout(bootTimer);
+        if (!w.ready) resolve(false);
+        if (w.pending) {
+          const p = w.pending;
+          w.pending = null;
+          clearTimeout(p.timer);
+          p.resolve(null);
+        }
+        if (agyWorker === w) agyWorker = null;
+      });
+      proc.once('error', () => {
+        clearTimeout(bootTimer);
+        resolve(false);
+        if (agyWorker === w) agyWorker = null;
+      });
+    });
+    agyWorker = w;
+    return w;
+  }
 
   function afpPaths() {
     return {
@@ -229,7 +349,8 @@ export function createMusicBrain({
     const acrAccessSecret = String(cfg.acrAccessSecret || process.env.ACR_ACCESS_SECRET || '').trim();
     return {
       enabled: cfg.enabled !== false,
-      provider: cfg.provider || (geminiKey ? 'gemini' : openaiKey ? 'openai' : 'auto'),
+      provider: cfg.provider || 'auto',
+      agyModel: String(cfg.agyModel || 'gemini-helium-low').trim() || 'gemini-helium-low',
       geminiApiKey: geminiKey,
       geminiBaseUrl: String(cfg.geminiBaseUrl || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
       geminiModel: String(cfg.geminiModel || 'gemini-2.5-flash').trim(),
@@ -242,14 +363,99 @@ export function createMusicBrain({
     };
   }
 
-  // Ear 4A: Cloud Multimodal Audio AI (Gemini Native Audio or OpenAI/DashScope Qwen-Omni)
+  function activeAudioProvider(cfg = brainConfig()) {
+    if (!cfg.enabled) return '';
+    if (cfg.provider === 'agy') return agyBin ? 'agy' : '';
+    if (cfg.provider === 'gemini') return cfg.geminiApiKey ? 'gemini' : (agyBin ? 'agy' : '');
+    if (cfg.provider === 'openai') return cfg.openaiApiKey ? 'openai' : (agyBin ? 'agy' : '');
+    if (cfg.geminiApiKey) return 'gemini';
+    if (cfg.openaiApiKey) return 'openai';
+    if (agyBin) return 'agy';
+    return '';
+  }
+
+  // Ear 4 (Zero-Key): Pre-warmed Antigravity CLI with lightweight Gemini Helium (Low)
+  async function identifyWithAgyCli(int16Samples, { hint = '' } = {}) {
+    if (mockAgyCli) return mockAgyCli(int16Samples, { hint });
+    const cfg = brainConfig();
+    if (closed || !cfg.enabled || !agyBin || agyInflight) return { matched: false };
+    if (!int16Samples || int16Samples.length < 16000 * 2) return { matched: false };
+
+    agyInflight = true;
+    const clipSamples = int16Samples.length > 16000 * 3.5
+      ? int16Samples.subarray(int16Samples.length - 16000 * 3.5)
+      : int16Samples;
+    const wavPath = join(agyBrainDir, `clip-${randomUUID().slice(0, 8)}.wav`);
+    let w = null;
+    try {
+      await mkdir(agyBrainDir, { recursive: true });
+      await writeFile(wavPath, encodeWav16k(clipSamples));
+      w = spawnWarmAgyWorker(cfg.agyModel);
+      if (!w) return { matched: false };
+      const ok = await w.readyPromise;
+      if (!ok || closed || w.proc.exitCode !== null) return { matched: false };
+      w.touchIdle();
+
+      const prompt = [
+        `[UNDEF_MUSIC_BRAIN] Call read_file on ${wavPath} and listen carefully to the audio clip (studio, live concert, piano/guitar cover, remix, or humming).`,
+        hint ? `Optional context hint (may be partial/empty): ${hint.slice(0, 120)}` : '',
+        'Reply ONLY strict raw JSON (no markdown, no explanation):',
+        '{"isMusic":true,"title":"exact song title without brackets","artist":"original artist","currentLine":"exact lyric line sung near the end or empty string","confidence":0.0}',
+        'If pure speech with no song, return {"isMusic":false,"title":"","artist":"","currentLine":"","confidence":0}.',
+      ].filter(Boolean).join('\n');
+
+      const result = await new Promise(resolve => {
+        const timer = setTimeout(() => {
+          if (w.pending) w.pending = null;
+          resolve(null);
+        }, 18_000);
+        timer.unref?.();
+        w.pending = { resolve, timer };
+        try {
+          w.proc.stdin.write(JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n');
+        } catch {
+          clearTimeout(timer);
+          w.pending = null;
+          resolve(null);
+        }
+      });
+
+      const parsed = parseJsonLoose(result?.response || '');
+      if (!parsed?.isMusic || !parsed.title || Number(parsed.confidence || 0) < 0.55) {
+        return { matched: false };
+      }
+      return {
+        matched: true,
+        source: `agy:${cfg.agyModel}`,
+        title: String(parsed.title).replace(/[《》「」【】]/g, '').trim(),
+        artist: String(parsed.artist || '').trim(),
+        currentLine: String(parsed.currentLine || '').trim(),
+        confidence: Number(parsed.confidence || 0.8),
+      };
+    } catch {
+      return { matched: false };
+    } finally {
+      agyInflight = false;
+      unlink(wavPath).catch(() => {});
+      // Recycle after 1 audio turn & silently pre-warm a clean next worker in background
+      // so every song gets a fast ~6s Turn-1 response with zero audio context bloat!
+      if (w) {
+        killAgyWorker(w);
+        if (!closed && activeAudioProvider() === 'agy') {
+          setTimeout(() => { if (!closed && !agyWorker) spawnWarmAgyWorker(brainConfig().agyModel); }, 250).unref?.();
+        }
+      }
+    }
+  }
+
+  // Ear 4A: Multimodal Audio AI (Direct Gemini / Qwen-Omni API or Zero-Key Antigravity CLI Helium)
   async function identifyWithAudioAi(int16Samples, { hint = '' } = {}) {
     if (mockAudioAi) return mockAudioAi(int16Samples, { hint });
     const cfg = brainConfig();
-    if (!cfg.enabled) return { matched: false };
-    const useGemini = (cfg.provider === 'gemini' || (cfg.provider === 'auto' && cfg.geminiApiKey)) && cfg.geminiApiKey;
-    const useOpenAi = !useGemini && cfg.openaiApiKey;
-    if (!useGemini && !useOpenAi) return { matched: false };
+    const active = activeAudioProvider(cfg);
+    if (!active) return { matched: false };
+    if (active === 'agy') return identifyWithAgyCli(int16Samples, { hint });
+    const useGemini = active === 'gemini';
     if (!int16Samples || int16Samples.length < 16000 * 2) return { matched: false };
 
     const wavBase64 = encodeWav16k(int16Samples).toString('base64');
@@ -379,13 +585,32 @@ export function createMusicBrain({
     }
   }
 
+  function warmup() {
+    if (closed || mockAgyCli) return false;
+    const cfg = brainConfig();
+    if (activeAudioProvider(cfg) === 'agy') {
+      spawnWarmAgyWorker(cfg.agyModel);
+      return true;
+    }
+    return false;
+  }
+
+  function close() {
+    closed = true;
+    killAgyWorker();
+  }
+
   function status() {
     const cfg = brainConfig();
+    const provider = activeAudioProvider(cfg);
     return {
       afpInstalled: isAfpInstalled(),
       afpInstalling: Boolean(afpInstalling),
-      audioAiConfigured: Boolean(cfg.enabled && (cfg.geminiApiKey || cfg.openaiApiKey)),
-      audioAiProvider: cfg.geminiApiKey ? 'gemini' : (cfg.openaiApiKey ? 'openai' : ''),
+      agyCliAvailable: Boolean(agyBin),
+      agyModel: cfg.agyModel,
+      agyWarm: Boolean(agyWorker?.ready && agyWorker.proc.exitCode === null),
+      audioAiConfigured: Boolean(provider),
+      audioAiProvider: provider,
       acrCloudConfigured: Boolean(cfg.enabled && cfg.acrHost && cfg.acrAccessKey && cfg.acrAccessSecret),
     };
   }
@@ -394,8 +619,11 @@ export function createMusicBrain({
     isAfpInstalled,
     installAfp,
     recognizeNeteaseAfp,
+    identifyWithAgyCli,
     identifyWithAudioAi,
     identifyWithAcrCloud,
+    warmup,
+    close,
     status,
   };
 }

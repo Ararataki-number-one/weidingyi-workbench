@@ -15,6 +15,9 @@ const iso = ms => new Date(ms).toISOString();
 
 const defaultModels = [
   { id: '', label: 'Antigravity 默认模型' },
+  { id: 'gemini-helium-low', label: 'Gemini Helium (Low)' },
+  { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
+  { id: 'gemini-helium-high', label: 'Gemini Helium (High)' },
   { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
   { id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)' },
   { id: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)' },
@@ -375,7 +378,7 @@ export function createAntigravityAdapter({
     return reading;
   }
 
-  async function listSessions({ limit = 80, q = '' } = {}) {
+  async function listSessions({ limit = 80, q = '', includeSubagents = false } = {}) {
     const [files, live, titles] = await Promise.all([discover(), liveById(), getTitles(), ensureCli()]);
     if (closed) return [];
     const ids = new Set(files.map(f => f.id));
@@ -389,7 +392,9 @@ export function createAntigravityAdapter({
     const sessions = [];
     const query = q.trim().toLowerCase();
     function add(session, mtimeMs) {
+      if (!includeSubagents && /^\[UNDEF_MUSIC_BRAIN\]/.test(session.title || '')) return;
       const item = merge(session, titles.get(session.id), live.get(session.id), mtimeMs, running);
+      if (!includeSubagents && /^\[UNDEF_MUSIC_BRAIN\]/.test(item.title || '')) return;
       if (!query || [item.title, item.preview, item.id].join('\n').toLowerCase().includes(query)) sessions.push(item);
     }
     for (const file of files) {

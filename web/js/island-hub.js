@@ -228,15 +228,17 @@ export function islandHub(main) {
         <button id="install-asr" class="action" hidden>安装离线语音/人声分离</button>
       </div>
       <details id="brain-config-box">
-        <summary style="cursor:pointer;color:var(--sub);font-size:13px;padding:4px 0">配置云端 AI 真人听歌大脑（Gemini 原生音频 / 通义千问 Qwen-Omni / ACRCloud 哼唱，纯钢琴翻唱与无标签现场也能秒认）</summary>
+        <summary style="cursor:pointer;color:var(--sub);font-size:13px;padding:4px 0">配置云端 AI 真人听歌大脑（已内置免 Key Antigravity CLI Helium，也可选配 Gemini / 通义千问 Qwen-Omni / ACRCloud 哼唱）</summary>
         <form id="brain-form" class="hub-fields" style="margin-top:10px">
           <label>音频大脑引擎
             <select name="provider">
-              <option value="auto">自动优先（Gemini / Qwen-Omni）</option>
-              <option value="gemini">Gemini Native Audio (gemini-2.5-flash)</option>
-              <option value="openai">OpenAI 兼容 / 阿里通义 Qwen-Omni</option>
+              <option value="auto">自动优先（有 Key 用 API，无 Key 自动用 Antigravity Helium）</option>
+              <option value="agy">Antigravity CLI（免 Key · Gemini Helium Low 预热）</option>
+              <option value="gemini">Gemini Native Audio API (gemini-2.5-flash)</option>
+              <option value="openai">OpenAI 兼容 / 阿里通义 Qwen-Omni API</option>
             </select>
           </label>
+          <label>Antigravity CLI 模型 <input type="text" name="agyModel" placeholder="gemini-helium-low"></label>
           <label>Gemini API Key <input type="password" name="geminiApiKey" autocomplete="off" placeholder="AIza...（留空保持已存 Key）"></label>
           <label>Gemini 模型 <input type="text" name="geminiModel" placeholder="gemini-2.5-flash"></label>
           <label>Gemini Base URL <input type="url" name="geminiBaseUrl" placeholder="https://generativelanguage.googleapis.com"></label>
@@ -284,7 +286,9 @@ export function islandHub(main) {
         chip(asr.streamingInstalled ? '流式 Zipformer 19ms' : '流式模型未装', Boolean(asr.streamingInstalled)),
         chip(asr.uvrInstalled ? 'UVR 人声分离' : 'UVR 未装', Boolean(asr.uvrInstalled)),
         chip(brain.afpInstalled ? '网易云 AFP' : '网易云未装', Boolean(brain.afpInstalled)),
-        chip(brain.audioAiConfigured ? `AI 音频(${brain.audioAiProvider})` : 'AI 音频未配 Key', Boolean(brain.audioAiConfigured)),
+        chip(brain.audioAiProvider === 'agy'
+          ? `AI 音频(agy · ${brain.agyModel || 'helium'}${brain.agyWarm ? ' · 已预热' : ''})`
+          : brain.audioAiConfigured ? `AI 音频(${brain.audioAiProvider})` : 'AI 音频未配 Key', Boolean(brain.audioAiConfigured)),
         chip(brain.acrCloudConfigured ? 'ACRCloud 哼唱' : 'ACRCloud 未配', Boolean(brain.acrCloudConfigured)),
       ].join('');
       const toggleBtn = find('#ov-toggle');
@@ -297,6 +301,7 @@ export function islandHub(main) {
       if (form && !form.dataset.hydrated) {
         form.dataset.hydrated = '1';
         form.elements.provider.value = mb.provider || 'auto';
+        form.elements.agyModel.value = mb.agyModel || 'gemini-helium-low';
         form.elements.geminiModel.value = mb.geminiModel || 'gemini-2.5-flash';
         form.elements.geminiBaseUrl.value = mb.geminiBaseUrl || 'https://generativelanguage.googleapis.com';
         form.elements.openaiModel.value = mb.openaiModel || 'qwen-omni-turbo';
@@ -350,6 +355,7 @@ export function islandHub(main) {
     msg.textContent = '保存中…';
     const payload = {
       provider: form.elements.provider.value,
+      agyModel: form.elements.agyModel.value.trim() || 'gemini-helium-low',
       geminiModel: form.elements.geminiModel.value.trim(),
       geminiBaseUrl: form.elements.geminiBaseUrl.value.trim(),
       openaiModel: form.elements.openaiModel.value.trim(),

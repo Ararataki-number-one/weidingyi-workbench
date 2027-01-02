@@ -41,6 +41,7 @@ function defaults() {
     musicBrain: {
       enabled: true,
       provider: 'auto',
+      agyModel: 'gemini-helium-low',
       geminiApiKey: '',
       geminiBaseUrl: 'https://generativelanguage.googleapis.com',
       geminiModel: 'gemini-2.5-flash',
@@ -108,8 +109,13 @@ function merge(base, patch) {
       }
     }
     if (Object.hasOwn(patch.musicBrain, 'provider')) {
-      check(['auto', 'gemini', 'openai'].includes(patch.musicBrain.provider), 'Invalid provider');
+      check(['auto', 'agy', 'gemini', 'openai'].includes(patch.musicBrain.provider), 'Invalid provider');
       next.musicBrain.provider = patch.musicBrain.provider;
+    }
+    if (Object.hasOwn(patch.musicBrain, 'agyModel')) {
+      const value = patch.musicBrain.agyModel;
+      check(typeof value === 'string' && (!value.trim() || /^[\w][\w.:-]{0,127}$/.test(value.trim())), 'Invalid agyModel');
+      next.musicBrain.agyModel = value.trim() || 'gemini-helium-low';
     }
     for (const key of ['geminiApiKey', 'geminiBaseUrl', 'geminiModel', 'openaiApiKey', 'openaiBaseUrl', 'openaiModel', 'acrHost', 'acrAccessKey', 'acrAccessSecret']) {
       if (!Object.hasOwn(patch.musicBrain, key)) continue;
@@ -147,6 +153,7 @@ export function createConfig({ dataDir = defaultDataDir, config: overrides = {} 
       musicBrain: {
         enabled: mb.enabled !== false,
         provider: mb.provider || 'auto',
+        agyModel: mb.agyModel || 'gemini-helium-low',
         geminiBaseUrl: mb.geminiBaseUrl || 'https://generativelanguage.googleapis.com',
         geminiModel: mb.geminiModel || 'gemini-2.5-flash',
         hasGeminiApiKey: Boolean(mb.geminiApiKey || process.env.UNDEF_GEMINI_API_KEY || process.env.GEMINI_API_KEY),

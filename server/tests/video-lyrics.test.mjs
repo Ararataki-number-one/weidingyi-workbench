@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -1138,4 +1138,59 @@ test('Hub brain & overlay routes mask secrets, preserve keys on partial update, 
   assert.equal(rec.track.title, '巴赫旧约');
   assert.equal(rec.anchored, true);
   assert.ok(['窗外摇曳着紫色的风铃', '像你清脆在耳边的声音'].includes(rec.currentLine));
+});
+
+test('Zero-key Antigravity CLI Helium stream-json worker pre-warms, reads temp WAV, parses JSON, and cleans up', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'undef-agy-ear-'));
+  const fakeAgy = join(dir, 'fake-agy.mjs');
+  const brainDir = join(dir, 'brain');
+  await writeFile(fakeAgy, `
+    import { createInterface } from 'node:readline';
+    import { existsSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    if (!args.includes('--input-format') || !args.includes('stream-json')) process.exit(2);
+    if (!args.includes('gemini-helium-low')) process.exit(3);
+    process.stdout.write(JSON.stringify({ event: 'init', conversation_id: 'cid-1' }) + '\\n');
+    const rl = createInterface({ input: process.stdin });
+    rl.on('line', line => {
+      const msg = JSON.parse(line);
+      const content = msg?.message?.content || '';
+      const m = /Call read_file on (\\S+\\.wav)/.exec(content);
+      const hasWav = Boolean(m && existsSync(m[1]));
+      process.stdout.write(JSON.stringify({
+        event: 'result',
+        result: {
+          status: 'SUCCESS',
+          response: hasWav
+            ? JSON.stringify({ isMusic: true, title: '发如雪', artist: '周杰伦', currentLine: '红尘醉微醺的岁月', confidence: 0.96 })
+            : JSON.stringify({ isMusic: false, title: '', artist: '', currentLine: '', confidence: 0 }),
+        },
+      }) + '\\n');
+    });
+  `, 'utf8');
+
+  const brain = createMusicBrain({
+    afpDir: join(dir, 'no-afp'),
+    agyBrainDir: brainDir,
+    agyExecutable: fakeAgy,
+    getConfig: () => ({ musicBrain: { enabled: true, provider: 'auto', agyModel: 'gemini-helium-low' } }),
+  });
+  t.after(async () => {
+    brain.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  assert.equal(brain.status().agyCliAvailable, true);
+  assert.equal(brain.status().audioAiConfigured, true);
+  assert.equal(brain.status().audioAiProvider, 'agy');
+  assert.equal(brain.warmup(), true);
+
+  const samples = new Int16Array(16000 * 3);
+  for (let i = 0; i < samples.length; i++) samples[i] = Math.round(Math.sin(i / 18) * 10000);
+  const hit = await brain.identifyWithAudioAi(samples, { hint: '周杰伦现场' });
+  assert.equal(hit.matched, true);
+  assert.equal(hit.source, 'agy:gemini-helium-low');
+  assert.equal(hit.title, '发如雪');
+  assert.equal(hit.artist, '周杰伦');
+  assert.equal(hit.currentLine, '红尘醉微醺的岁月');
 });

@@ -255,9 +255,11 @@ export function createServer(options = {}) {
     mockLyricSearch: options.mockLyricSearch,
     mockAfp: options.mockAfp,
     mockAudioAi: options.mockAudioAi,
+    mockAgyCli: options.mockAgyCli,
     mockAcrCloud: options.mockAcrCloud,
     asrDir: options.asrDir ?? (options.mockAudioWorker ? join(dataDir, 'empty-asr') : undefined),
     afpDir: options.afpDir ?? (options.mockAudioWorker ? join(dataDir, 'empty-afp') : undefined),
+    agyExecutable: options.agyExecutable,
     disableOverlay: options.disableOverlay ?? Boolean(options.mockAudioWorker),
   });
   const { weather } = createWeatherAdapter(options);
@@ -822,7 +824,7 @@ export function createServer(options = {}) {
     if (method === 'PUT' && path === '/api/media/video-lyrics/brain') {
       if (!access.local) fail(403, 'Music brain settings are local only');
       const patch = {};
-      for (const key of ['enabled', 'desktopOverlay', 'provider', 'geminiBaseUrl', 'geminiModel', 'openaiBaseUrl', 'openaiModel', 'acrHost', 'acrAccessKey']) {
+      for (const key of ['enabled', 'desktopOverlay', 'provider', 'agyModel', 'geminiBaseUrl', 'geminiModel', 'openaiBaseUrl', 'openaiModel', 'acrHost', 'acrAccessKey']) {
         if (Object.hasOwn(body, key)) patch[key] = body[key];
       }
       // Preserve saved secrets when UI submits empty strings unless explicitly cleared via clear* flags

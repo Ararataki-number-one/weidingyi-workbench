@@ -16,33 +16,13 @@ package.loaded["island.http"] = {
   end,
 }
 
--- Minimal JSON decoder for the test harness
-local function decode_simple(str)
-  -- Use Lua pattern-safe table constructor only on trusted test payloads
-  local map = {
-    idle = { active = false, mode = "idle" },
-    listening = { active = true, mode = "listening", liveCaptionsRunning = false },
-    lyrics = {
-      active = true, mode = "lyrics", playing = true, offsetDeltaSec = 0.5,
-      track = { title = "起风了", artist = "买辣椒也用券" },
-      currentLine = "我曾难自拔于世界之大",
-      window = {
-        { index = 1, text = "这一路上走走停停", active = false },
-        { index = 2, text = "我曾难自拔于世界之大", translation = "Once lost in this vast world", active = true },
-        { index = 3, text = "也沉溺于其中梦话", active = false },
-      },
-      liveCaptionsRunning = false,
-    },
-    captions = {
-      active = true, mode = "captions", playing = true,
-      caption = "大家好欢迎来到本期视频",
-      liveCaptionsRunning = true,
-    },
-  }
-  return assert(map[str], "unexpected fixture: " .. tostring(str))
-end
-
-package.loaded["island.json"] = { decode = decode_simple }
+-- No island.json mock: verify plugin's own self-contained pure-Lua JSON decoder!
+local fixtures = {
+  idle = '{"active":false,"mode":"idle"}',
+  listening = '{"active":true,"mode":"listening","liveCaptionsRunning":false}',
+  lyrics = [[{"active":true,"mode":"lyrics","playing":true,"offsetDeltaSec":0.5,"track":{"title":"\u8d77\u98ce\u4e86","artist":"\u4e70\u8fa3\u6912\u4e5f\u7528\u5238"},"currentLine":"\u6211\u66fe\u96be\u81ea\u62d4\u4e8e\u4e16\u754c\u4e4b\u5927","window":[{"index":1,"text":"\u8fd9\u4e00\u8def\u4e0a\u8d70\u8d70\u505c\u505c","active":false},{"index":2,"text":"\u6211\u66fe\u96be\u81ea\u62d4\u4e8e\u4e16\u754c\u4e4b\u5927","translation":"Once lost in this vast world","active":true},{"index":3,"text":"\u4e5f\u6c89\u6eba\u4e8e\u5176\u4e2d\u68a6\u8bdd","active":false}],"liveCaptionsRunning":false,"nextTimeSec":null}]],
+  captions = '{"active":true,"mode":"captions","playing":true,"caption":"大家好欢迎来到本期视频","liveCaptionsRunning":true}',
+}
 
 local function stack(c) return c end
 island = {
@@ -90,7 +70,7 @@ assert(preview_cb({ kind = "activity", channel = "lyrics" }).view.compact)
 
 -- Deliver lyrics payload
 assert(reply_cb)
-reply_cb({ status = 200, body = "lyrics" })
+reply_cb({ status = 200, body = fixtures.lyrics })
 assert(poll_ms == 750)
 assert(act_view.active == true)
 assert(contains(act_view.compact, "我曾难自拔于世界之大"))
@@ -109,13 +89,13 @@ assert(#posts >= 4) -- initial auto sync + 3 button clicks
 
 -- Switch to Live Captions fallback
 poll_cb()
-reply_cb({ status = 200, body = "captions" })
+reply_cb({ status = 200, body = fixtures.captions })
 assert(contains(act_view.compact, "CC") and contains(act_view.compact, "大家好欢迎来到本期视频"))
 assert(contains(act_view.expanded, "关闭字幕"))
 
 -- Switch to idle -> finishes activity cleanly
 poll_cb()
-reply_cb({ status = 200, body = "idle" })
+reply_cb({ status = 200, body = fixtures.idle })
 assert(finished == true and poll_ms == 2200)
 
 unload_cb()

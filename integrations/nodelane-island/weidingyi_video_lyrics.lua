@@ -43,9 +43,86 @@ resident = "on_demand"
 ]]
 
 local http = require "island.http"
-local json = require "island.json"
 local ui = island.ui
 local C = ui.color
+
+-- Self-contained UTF-8 JSON decoder (NodeLane Island host does not ship a built-in island.json)
+local function utf8char(n)
+    local function tail(v) return 128 + math.floor(v) % 64 end
+    if n < 128 then return string.char(n) end
+    if n < 2048 then return string.char(192 + math.floor(n / 64), tail(n)) end
+    if n < 65536 then return string.char(224 + math.floor(n / 4096), tail(n / 64), tail(n)) end
+    return string.char(240 + math.floor(n / 262144), tail(n / 4096), tail(n / 64), tail(n))
+end
+
+local json_escapes = { ['"'] = '"', ["\\"] = "\\", ["/"] = "/", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t" }
+local function json_decode(body)
+    assert(type(body) == "string" and #body <= 131072)
+    local pos, nodes = 1, 0
+    local function peek()
+        pos = body:match("^[ \r\n\t]*()", pos)
+        return body:sub(pos, pos)
+    end
+    local function take(c) assert(peek() == c); pos = pos + 1 end
+    local function hex()
+        local n = tonumber(assert(body:match("^%x%x%x%x", pos)), 16)
+        pos = pos + 4
+        return n
+    end
+    local function quoted()
+        take('"')
+        local parts = {}
+        while true do
+            local stop = assert(body:find('["\\%z\1-\31]', pos))
+            parts[#parts + 1] = body:sub(pos, stop - 1)
+            pos = stop + 1
+            if body:sub(stop, stop) == '"' then return table.concat(parts) end
+            local c = body:sub(pos, pos); pos = pos + 1
+            if c == "u" then
+                local n = hex()
+                if n >= 0xd800 and n <= 0xdbff and body:sub(pos, pos + 1) == "\\u" then
+                    pos = pos + 2
+                    local low = hex()
+                    n = 65536 + (n - 0xd800) * 1024 + low - 0xdc00
+                end
+                parts[#parts + 1] = utf8char(n)
+            else
+                parts[#parts + 1] = assert(json_escapes[c])
+            end
+        end
+    end
+    local function value(depth)
+        nodes = nodes + 1
+        assert(depth <= 24 and nodes <= 4096)
+        local c = peek()
+        if c == '"' then return quoted() end
+        if c == "{" or c == "[" then
+            local close, result = c == "{" and "}" or "]", {}
+            pos = pos + 1
+            if peek() ~= close then
+                repeat
+                    local key = #result + 1
+                    if c == "{" then key = quoted(); take(":") end
+                    local v = value(depth + 1)
+                    if v ~= nil then result[key] = v end
+                    if peek() ~= "," then break end
+                    pos = pos + 1
+                until false
+            end
+            take(close)
+            return result
+        end
+        if body:sub(pos, pos + 3) == "true" then pos = pos + 4; return true end
+        if body:sub(pos, pos + 4) == "false" then pos = pos + 5; return false end
+        if body:sub(pos, pos + 3) == "null" then pos = pos + 4; return nil end
+        local start = pos
+        pos = assert(body:match("^%-?%d+()", pos))
+        if body:sub(pos, pos) == "." then pos = assert(body:match("^%.%d+()", pos)) end
+        if body:match("^[Ee]", pos) then pos = assert(body:match("^[Ee][+-]?%d+()", pos)) end
+        return assert(tonumber(body:sub(start, pos - 1)))
+    end
+    return value(1)
+end
 
 local hub = "http://127.0.0.1:4318/api/media/video-lyrics"
 local cfg = island.settings
@@ -296,7 +373,7 @@ local function poll()
             reschedule(2500)
             return
         end
-        local ok, data = pcall(json.decode, reply.body)
+        local ok, data = pcall(json_decode, reply.body)
         if not ok or type(data) ~= "table" then return end
         apply_state(data)
     end)

@@ -3,7 +3,7 @@
 @id          undef-video-lyrics
 @name        视频歌词
 @description 刷抖音、B 站等任意视频时自动通过系统内录听歌识曲并同步逐句歌词，支持 Win11 实时字幕兜底
-@version     0.5.4
+@version     0.5.5
 @author      Undef
 @api         1
 @min_host    0.4.15
@@ -209,13 +209,13 @@ local function build_view(s)
     local compact_text
     if mode == "listening" then
         compact_text = "视频识曲中…"
-    elseif mode == "lyrics" then
+    elseif mode == "lyrics" or mode == "asr" then
         if cfg.compact_lyrics ~= false and line ~= "" then
             compact_text = line
         elseif title ~= "" then
             compact_text = title
         else
-            compact_text = "歌词同步中"
+            compact_text = mode == "asr" and "实时听歌中…" or "歌词同步中"
         end
     elseif mode == "captions" and caption ~= "" then
         compact_text = caption
@@ -230,16 +230,19 @@ local function build_view(s)
         ui.text(compact_text, {
             key = "vl-compact",
             style = "title",
-            color = mode == "lyrics" and accent or nil,
+            color = (mode == "lyrics" or mode == "asr") and accent or nil,
             transition = "none",
-            frame = { min_w = 40, max_w = 148, h = 20 },
-            scroll = { mode = "bounce", delay_ms = 550, end_delay_ms = 550 },
+            frame = { min_w = 40, max_w = 156, h = 20 },
+            scroll = { mode = "bounce", delay_ms = 500, end_delay_ms = 500 },
         }),
     }
 
     local header_title
-    if mode == "lyrics" and title ~= "" then
-        header_title = artist ~= "" and (truncate_utf8(title, 18) .. " · " .. truncate_utf8(artist, 12)) or truncate_utf8(title, 26)
+    if (mode == "lyrics" or mode == "asr") and title ~= "" then
+        local tag = mode == "asr" and " · 现场" or ""
+        header_title = artist ~= "" and (truncate_utf8(title, 16) .. " · " .. truncate_utf8(artist, 10) .. tag) or (truncate_utf8(title, 24) .. tag)
+    elseif mode == "asr" then
+        header_title = "实时听写歌词 · SenseVoice"
     elseif mode == "captions" then
         header_title = "视频实时字幕 · Win11"
     elseif mode == "listening" then
@@ -249,7 +252,7 @@ local function build_view(s)
     end
 
     local body_rows = { spacing = 4, align = "center", frame = { w = "fill" } }
-    if mode == "lyrics" and type(s.window) == "table" and #s.window > 0 then
+    if (mode == "lyrics" or mode == "asr") and type(s.window) == "table" and #s.window > 0 then
         for i, row in ipairs(s.window) do
             if type(row) == "table" and type(row.text) == "string" and row.text ~= "" then
                 local is_active = row.active == true
@@ -268,6 +271,11 @@ local function build_view(s)
                 end
             end
         end
+    elseif mode == "asr" then
+        body_rows[#body_rows + 1] = ui.text("正在实时聆听视频人声，唱到下一句即刻显示…", {
+            style = "caption",
+            color = C.text.secondary,
+        })
     elseif mode == "captions" then
         body_rows[#body_rows + 1] = ui.text(caption ~= "" and caption or "等待实时字幕输出…", {
             style = "title",
@@ -305,11 +313,11 @@ local function build_view(s)
     end
 
     return {
-        active = mode == "lyrics" or mode == "captions" or mode == "listening",
+        active = mode == "lyrics" or mode == "asr" or mode == "captions" or mode == "listening",
         minimal = ui.text(glyph, { color = accent }),
         compact = {
             leading = leading,
-            trailing = ui.text(mode == "lyrics" and (s.playing == false and "❚❚" or "") or "", { style = "caption", color = C.text.tertiary }),
+            trailing = ui.text((mode == "lyrics" or mode == "asr") and (s.playing == false and "❚❚" or "") or "", { style = "caption", color = C.text.tertiary }),
         },
         expanded = {
             size = "l",
@@ -338,7 +346,7 @@ local function apply_state(data)
         reschedule(2200)
         return
     end
-    local fast = data.mode == "lyrics" or data.mode == "captions" or data.mode == "listening"
+    local fast = data.mode == "lyrics" or data.mode == "asr" or data.mode == "captions" or data.mode == "listening"
     reschedule(fast and 750 or 2000)
     local accent = C.adaptive(cfg.accent or "#FF6B9D")
     data.hint = act and act.state.hint or ""

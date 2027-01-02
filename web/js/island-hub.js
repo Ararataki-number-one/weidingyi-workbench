@@ -37,9 +37,9 @@ function pluginCard(p, config) {
   const videoLyrics = p.id === 'undef-video-lyrics';
   const name = peripherals ? 'Undef · 外设电量增强' : videoLyrics ? 'Undef · 视频歌词' : official ? 'Undef · AI 指挥岛' : p.name || p.id;
   const enabled = config ? config.plugins?.[p.id]?.enabled ?? p.enabled ?? true : null;
-  const version = p.version || (official ? '0.5.4' : '');
+  const version = p.version || (official ? '0.5.5' : '');
   const chipList = peripherals ? ['漫步者 HECATE', '迈从 MCHOSE', '2.4G HID', '蓝牙 5.0']
-    : videoLyrics ? ['听歌识曲', '同步 LRC 歌词', 'Win11 实时字幕', 'WASAPI 内录']
+    : videoLyrics ? ['听歌识曲', '现场实时听写', '网易云自动纠偏', 'Win11 实时字幕']
     : official ? ['双页卡片', '一键停任务', '剪贴板发 AI', '任务完成液态弹窗'] : tagList(p);
   return `<article class="hub-tile ${official ? 'official-tile' : ''}">
     <div class="hub-line"><span class="hub-glyph">${icon(peripherals ? 'pulse' : videoLyrics ? 'play' : official ? 'spark' : 'overview', 21)}</span>
@@ -300,6 +300,8 @@ export function islandHub(main) {
       const result = await api('media/video-lyrics/recognize', 'POST', {});
       if (result?.track?.title) {
         toast(`已识别：${result.track.title}${result.track.artist ? ' - ' + result.track.artist : ''}`);
+      } else if (result?.mode === 'asr') {
+        toast(result.currentLine ? `实时听写：${result.currentLine}` : '已进入现场实时听写模式（SenseVoice）');
       } else {
         toast(result?.error || '未识别到歌曲，可开启 Win11 实时字幕');
       }

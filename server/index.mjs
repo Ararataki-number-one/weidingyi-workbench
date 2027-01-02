@@ -243,6 +243,9 @@ export function createServer(options = {}) {
     mockAudioWorker: options.mockAudioWorker,
     mockRecognize: options.mockRecognize,
     mockFetchLyrics: options.mockFetchLyrics,
+    mockTranscribe: options.mockTranscribe,
+    mockLyricSearch: options.mockLyricSearch,
+    asrDir: options.asrDir,
   });
   const { weather } = createWeatherAdapter(options);
   const updater = createUpdaterAdapter({ ...options, emit });
@@ -708,6 +711,9 @@ export function createServer(options = {}) {
           return reply(videoLyrics.updateConfig(body));
         case '/api/media/video-lyrics/captions':
           return reply(await videoLyrics.controlCaptions(body.action));
+        case '/api/media/video-lyrics/asr/install':
+          if (!access.local) fail(403, 'ASR install is local only');
+          return reply(await videoLyrics.installAsr());
         case '/api/auth/regenerate':
           if (!access.local) fail(403, 'Regeneration is local only');
           auth.regenerate();

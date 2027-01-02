@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../index.mjs';
 import { decodeSignature, encodeSignature, generateSignature } from '../adapters/shazam-fp.mjs';
+import { cleanAsrText, fuzzySnapToLrc } from '../adapters/asr-engine.mjs';
 import { extractSongFromTitle, findLyricIndex, isVideoMedia, parseLrc } from '../adapters/video-lyrics.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -98,7 +99,7 @@ test('Hub video-lyrics endpoints sync recognized song offset, nudge timing, and 
   };
 
   const server = createServer({
-    dataDir: dir, codexHome: dir, antigravityHome: dir, background: false,
+    dataDir: dir, codexHome: dir, antigravityHome: dir, asrDir: join(dir, 'empty-asr'), background: false,
     mockMedia: { nowPlaying: () => nowPlaying, control: async () => ({ ok: true }) },
     mockAudioWorker: mockWorker,
     mockRecognize: async () => shouldMatch
@@ -163,7 +164,7 @@ test('Hub video-lyrics endpoints sync recognized song offset, nudge timing, and 
 test('Video lyrics Island plugin declares valid v1 headers, settings, and runs cleanly in LuaJIT', t => {
   assert.match(plugin, /^@id\s+undef-video-lyrics\r?$/m);
   assert.match(plugin, /^@api\s+1\r?$/m);
-  assert.match(plugin, /^@version\s+0\.5\.4\r?$/m);
+  assert.match(plugin, /^@version\s+0\.5\.5\r?$/m);
   assert.match(plugin, /^@min_host\s+0\.4\.15\r?$/m);
   assert.doesNotMatch(plugin, /\b(?:loadstring|dofile|loadfile)\s*\(/);
   for (const key of ['accent', 'auto_recognize', 'compact_lyrics', 'show_translation']) {
@@ -199,4 +200,54 @@ finally:
     return;
   }
   t.skip('Install luajit or texluajit to run the video-lyrics Lua harness');
+});
+
+test('Live-concert SenseVoice ASR fallback snaps noisy singing onto official NetEase LRC lines', async t => {
+  assert.equal(cleanAsrText('<|zh|><|NEUTRAL|> 窗外摇曳着紫色的风铃，'), '窗外摇曳着紫色的风铃');
+  assert.equal(cleanAsrText('嗯'), '');
+  const lrc = [
+    { time: 10, text: '窗外摇曳着紫色的风铃' },
+    { time: 15, text: '像你清脆在耳边的声音' },
+  ];
+  const snap = fuzzySnapToLrc('窗外摇曳着紫色风铃', lrc, -1);
+  assert.ok(snap && snap.index === 0 && snap.line.text === '窗外摇曳着紫色的风铃');
+
+  const dir = await mkdtemp(join(tmpdir(), 'undef-asr-live-'));
+  const server = createServer({
+    dataDir: dir, codexHome: dir, antigravityHome: dir, background: false,
+    mockMedia: {
+      nowPlaying: () => ({ available: true, playing: true, title: '抖音精选电脑版', artist: '', appId: 'MSEdge', positionSec: 31, durationSec: 109, volume: 60 }),
+      control: async () => ({ ok: true }),
+    },
+    mockAudioWorker: {
+      async capture() {
+        return { ok: true, startedAt: Date.now() - 500, endedAt: Date.now(), sampleRate: 16000, samples: 16000, rms: 0.22, pcmBase64: Buffer.alloc(32000).toString('base64') };
+      },
+      async readLiveCaptions() { return { ok: true, running: false, text: '' }; },
+      async controlLiveCaptions() { return { ok: true, running: false }; },
+      close() {},
+    },
+    mockRecognize: async () => ({ matched: false }), // Live concert not matched by studio Shazam
+    mockTranscribe: async () => '窗外摇曳着紫色风铃',
+    mockLyricSearch: async () => ({ neteaseId: '165405', title: '巴赫旧约', artist: '汪苏泷' }),
+    mockFetchLyrics: async () => ({ source: 'netease', lines: lrc }),
+  });
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/';
+
+  const rec = await (await fetch(base + 'media/video-lyrics/recognize', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  })).json();
+  assert.equal(rec.active, true);
+  assert.equal(rec.mode, 'asr');
+  // Allow background NetEase lyric-snap promise to settle
+  await new Promise(r => setTimeout(r, 80));
+  const after = await (await fetch(base + 'media/video-lyrics')).json();
+  assert.equal(after.track?.title, '巴赫旧约');
+  assert.equal(after.currentLine, '窗外摇曳着紫色的风铃');
 });

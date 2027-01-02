@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { recognizeSamples } from './shazam-fp.mjs';
+import { createAsrEngine, fuzzySnapToLrc, searchSongByLyric } from './asr-engine.mjs';
 
 const windows = process.platform === 'win32';
 const execFileAsync = promisify(execFile);
@@ -447,7 +448,7 @@ async function fetchSyncedLyrics(title, artist, { fetchImpl = globalThis.fetch }
     const params = new URLSearchParams({ track_name: cleanTitle });
     if (cleanArtist) params.set('artist_name', cleanArtist);
     const list = await fetchJsonWithFallback(`https://lrclib.net/api/search?${params}`, {
-      headers: { 'User-Agent': 'Undef/0.5.4' },
+      headers: { 'User-Agent': 'Undef/0.5.5' },
     }, fetchImpl);
     if (Array.isArray(list)) {
       const hit = list.find(item => typeof item?.syncedLyrics === 'string' && item.syncedLyrics.includes('['));
@@ -487,17 +488,32 @@ export function createVideoLyricsAdapter({
   mockAudioWorker,
   mockRecognize,
   mockFetchLyrics,
+  mockTranscribe,
+  mockLyricSearch,
+  asrDir,
 } = {}) {
   const worker = mockAudioWorker || createAudioWorker();
   const recognizeFn = mockRecognize || ((samples, opts) => recognizeSamples(samples, { fetchImpl, ...opts }));
   const lyricsFn = mockFetchLyrics || ((t, a) => fetchSyncedLyrics(t, a, { fetchImpl }));
+  const asr = createAsrEngine({ asrDir, mockTranscribe });
+  const lyricSearchFn = mockLyricSearch || (text => searchSongByLyric(text, { fetchImpl }));
   const lyricsCache = new Map();
 
   let autoRecognize = true;
+  let liveAsrEnabled = true;
   let offsetDeltaSec = 0;
-  let mode = 'idle'; // idle | listening | lyrics | captions | unmatched
+  let mode = 'idle'; // idle | listening | lyrics | asr | captions | unmatched
   let track = null; // { title, artist, album, coverUrl, source, shazamId }
   let lines = [];
+  let asrHistory = []; // rolling [{ index, text, translation, active }]
+  let asrCurrentLine = '';
+  let asrCurrentTrans = '';
+  let asrSnapLines = [];
+  let asrSnapIndex = -1;
+  let asrLyricSearched = false;
+  let asrLoopRunning = false;
+  let asrLoopToken = 0;
+  let lastPollAtMs = Date.now();
   let baseSongPosSec = 0;
   let baseWallMs = 0;
   let pausedAtPosSec = null;
@@ -513,12 +529,111 @@ export function createVideoLyricsAdapter({
   let lastError = '';
   let closed = false;
 
+  function stopAsrLoop() {
+    asrLoopToken++;
+    asrLoopRunning = false;
+  }
+
   function clearMatch() {
+    stopAsrLoop();
     track = null;
     lines = [];
+    asrHistory = [];
+    asrCurrentLine = '';
+    asrCurrentTrans = '';
+    asrSnapLines = [];
+    asrSnapIndex = -1;
+    asrLyricSearched = false;
     baseSongPosSec = 0;
     baseWallMs = 0;
     pausedAtPosSec = null;
+  }
+
+  function pushAsrLine(text, translation = '') {
+    if (!text) return;
+    if (text === asrCurrentLine) return;
+    asrCurrentLine = text;
+    asrCurrentTrans = translation || '';
+    const nextIdx = (asrHistory.at(-1)?.index ?? 0) + 1;
+    for (const row of asrHistory) row.active = false;
+    asrHistory.push({ index: nextIdx, time: 0, text, translation: translation || '', active: true });
+    if (asrHistory.length > 5) asrHistory.shift();
+  }
+
+  async function processAsrChunk(int16Samples) {
+    const raw = await asr.transcribeInt16(int16Samples);
+    if (!raw) return '';
+    // Stage 3: Snap noisy live-concert singing onto official LRC if already matched
+    if (asrSnapLines.length) {
+      const snapped = fuzzySnapToLrc(raw, asrSnapLines, asrSnapIndex);
+      if (snapped) {
+        asrSnapIndex = snapped.index;
+        pushAsrLine(snapped.line.text, snapped.line.translation || '');
+        return snapped.line.text;
+      }
+    }
+    pushAsrLine(raw, '');
+    // Background one-shot NetEase lyric-to-song lookup (type=1006) to identify live concerts / covers
+    if (!asrLyricSearched && !asrSnapLines.length && raw.length >= 6) {
+      asrLyricSearched = true;
+      lyricSearchFn(raw).then(async hit => {
+        if (!hit?.title || closed || mode !== 'asr') return;
+        const lr = await lookupLyrics(hit.title, hit.artist);
+        if (!lr?.lines?.length) return;
+        const verify = fuzzySnapToLrc(raw, lr.lines, -1);
+        if (verify && verify.score >= 0.52) {
+          asrSnapLines = lr.lines;
+          asrSnapIndex = verify.index;
+          track = { title: hit.title, artist: hit.artist || '', album: '', coverUrl: '', source: 'asr+lrc' };
+          // Upgrade displayed line to spotless official lyric
+          if (asrHistory.length) {
+            asrHistory[asrHistory.length - 1].text = verify.line.text;
+            asrHistory[asrHistory.length - 1].translation = verify.line.translation || '';
+            asrCurrentLine = verify.line.text;
+            asrCurrentTrans = verify.line.translation || '';
+          }
+        }
+      }).catch(() => {});
+    }
+    return raw;
+  }
+
+  function startAsrLoop() {
+    if (closed || !liveAsrEnabled || !asr.isInstalled() || asrLoopRunning) return;
+    const token = ++asrLoopToken;
+    asrLoopRunning = true;
+    mode = 'asr';
+    (async () => {
+      let silentStreak = 0;
+      while (!closed && token === asrLoopToken && liveAsrEnabled) {
+        // Stop automatically if no client polled for >12s or native music took over
+        if (Date.now() - lastPollAtMs > 12_000) break;
+        const np = await media?.nowPlaying?.().catch(() => null);
+        if (np?.available && !isVideoMedia(np)) break;
+        if (np?.available && !np.playing) {
+          await new Promise(r => setTimeout(r, 800));
+          continue;
+        }
+        try {
+          const cap = await worker.capture(2400);
+          if (closed || token !== asrLoopToken) break;
+          if (!cap?.ok || !cap.pcmBase64) break;
+          if (Number(cap.rms) < 0.004) {
+            silentStreak++;
+            if (silentStreak >= 5) break;
+            await new Promise(r => setTimeout(r, 600));
+            continue;
+          }
+          silentStreak = 0;
+          const raw = Buffer.from(cap.pcmBase64, 'base64');
+          const samples = new Int16Array(raw.buffer, raw.byteOffset, raw.byteLength >> 1);
+          await processAsrChunk(samples);
+        } catch {
+          await new Promise(r => setTimeout(r, 1200));
+        }
+      }
+      if (token === asrLoopToken) asrLoopRunning = false;
+    })();
   }
 
   function currentSongPos(playing) {
@@ -623,7 +738,16 @@ export function createVideoLyricsAdapter({
             return;
           }
         }
-        // Fallback: Windows 11 Live Captions if running
+        // Fallback 2: Local Offline SenseVoiceSmall Streaming ASR (handles live concerts, covers, remixes, speech!)
+        if (liveAsrEnabled && asr.isInstalled()) {
+          clearMatch();
+          mode = 'asr';
+          lastPollAtMs = Date.now();
+          await processAsrChunk(samples);
+          startAsrLoop();
+          return;
+        }
+        // Fallback 3: Windows 11 Live Captions if running
         await pollLiveCaptions(true);
         clearMatch();
         mode = liveCaptionsRunning && captionText ? 'captions' : 'unmatched';
@@ -648,18 +772,30 @@ export function createVideoLyricsAdapter({
     const prev = idx > 0 ? lines[idx - 1] : null;
 
     // Build a compact 5-line window around current line so Lua plugin stays lightweight
-    const start = Math.max(0, Math.min(Math.max(0, idx - 2), Math.max(0, lines.length - 5)));
-    const windowLines = lines.slice(start, start + 5).map((item, k) => ({
-      index: start + k,
-      time: item.time,
-      text: item.text,
-      translation: item.translation || '',
-      active: start + k === idx,
-    }));
+    let windowLines = [];
+    let currentLine = '';
+    let currentTranslation = '';
+    if (mode === 'lyrics') {
+      const start = Math.max(0, Math.min(Math.max(0, idx - 2), Math.max(0, lines.length - 5)));
+      windowLines = lines.slice(start, start + 5).map((item, k) => ({
+        index: start + k,
+        time: item.time,
+        text: item.text,
+        translation: item.translation || '',
+        active: start + k === idx,
+      }));
+      currentLine = cur?.text || '';
+      currentTranslation = cur?.translation || '';
+    } else if (mode === 'asr') {
+      windowLines = asrHistory.map(r => ({ ...r }));
+      currentLine = asrCurrentLine;
+      currentTranslation = asrCurrentTrans;
+    }
 
     const active = Boolean(
       (mode === 'listening') ||
       (mode === 'lyrics' && track && (isVideo || !np?.available || playing)) ||
+      (mode === 'asr' && (asrLoopRunning || Boolean(asrCurrentLine)) && (isVideo || !np?.available || playing)) ||
       (mode === 'captions' && liveCaptionsRunning && Boolean(captionText)) ||
       (mode === 'unmatched' && isVideo && playing && Date.now() - lastRecognizeAt < 25_000),
     );
@@ -675,8 +811,8 @@ export function createVideoLyricsAdapter({
       positionSec: Number(pos.toFixed(2)),
       lineIndex: idx,
       totalLines: lines.length,
-      currentLine: cur?.text || '',
-      currentTranslation: cur?.translation || '',
+      currentLine,
+      currentTranslation,
       prevLine: prev?.text || '',
       nextLine: next?.text || '',
       nextTimeSec: next ? next.time : null,
@@ -684,6 +820,8 @@ export function createVideoLyricsAdapter({
       caption: captionText,
       liveCaptionsRunning,
       autoRecognize,
+      liveAsrEnabled,
+      asr: asr.status(),
       offsetDeltaSec: Number(offsetDeltaSec.toFixed(2)),
       error: lastError,
       updatedAt: new Date().toISOString(),
@@ -691,6 +829,7 @@ export function createVideoLyricsAdapter({
   }
 
   async function getState() {
+    lastPollAtMs = Date.now();
     const np = await media?.nowPlaying?.().catch(() => null);
     const now = Date.now();
     const isVideo = isVideoMedia(np);
@@ -721,8 +860,10 @@ export function createVideoLyricsAdapter({
         if (autoRecognize && np.playing && !recognizing && now - lastRecognizeAt > 3000) {
           recognizeNow({ manual: false }).catch(() => {});
         }
-      } else if (firstVideo && autoRecognize && !recognizing && !track && now - lastRecognizeAt > 6000) {
+      } else if (firstVideo && autoRecognize && !recognizing && !track && mode !== 'asr' && now - lastRecognizeAt > 6000) {
         recognizeNow({ manual: false }).catch(() => {});
+      } else if (mode === 'asr' && np.playing && liveAsrEnabled && asr.isInstalled() && !asrLoopRunning) {
+        startAsrLoop();
       } else if (mode === 'lyrics' && lines.length && currentSongPos(Boolean(np.playing)) > lines.at(-1).time + 12) {
         // Song ended while video continues (e.g., medley or next clip in feed) -> re-recognize
         if (autoRecognize && np.playing && !recognizing && now - lastRecognizeAt > 12_000) {
@@ -736,7 +877,7 @@ export function createVideoLyricsAdapter({
 
     if (mode === 'unmatched' || mode === 'captions' || liveCaptionsRunning) {
       await pollLiveCaptions(false);
-      if (mode !== 'lyrics' && mode !== 'listening') {
+      if (mode !== 'lyrics' && mode !== 'listening' && mode !== 'asr') {
         if (liveCaptionsRunning && captionText) mode = 'captions';
         else if (mode === 'captions' && !liveCaptionsRunning) mode = 'idle';
       }
@@ -747,13 +888,27 @@ export function createVideoLyricsAdapter({
 
   function updateConfig(patch = {}) {
     if (typeof patch.autoRecognize === 'boolean') autoRecognize = patch.autoRecognize;
+    if (typeof patch.liveAsrEnabled === 'boolean') {
+      liveAsrEnabled = patch.liveAsrEnabled;
+      if (!liveAsrEnabled) {
+        stopAsrLoop();
+        if (mode === 'asr') mode = 'idle';
+      } else if (asr.isInstalled() && mode === 'unmatched') {
+        startAsrLoop();
+      }
+    }
     if (typeof patch.offsetDeltaSec === 'number' && Number.isFinite(patch.offsetDeltaSec)) {
       offsetDeltaSec = Math.max(-15, Math.min(15, patch.offsetDeltaSec));
     }
     if (typeof patch.nudgeSec === 'number' && Number.isFinite(patch.nudgeSec)) {
       offsetDeltaSec = Math.max(-15, Math.min(15, offsetDeltaSec + patch.nudgeSec));
     }
-    return { autoRecognize, offsetDeltaSec: Number(offsetDeltaSec.toFixed(2)) };
+    return { autoRecognize, liveAsrEnabled, offsetDeltaSec: Number(offsetDeltaSec.toFixed(2)), asr: asr.status() };
+  }
+
+  async function installAsr() {
+    const proxy = await getWindowsProxy();
+    return asr.install({ proxy });
   }
 
   async function controlCaptions(action = 'start') {
@@ -771,8 +926,10 @@ export function createVideoLyricsAdapter({
 
   function close() {
     closed = true;
+    stopAsrLoop();
+    asr.close();
     worker.close();
   }
 
-  return { getState, recognizeNow, updateConfig, controlCaptions, close };
+  return { getState, recognizeNow, updateConfig, controlCaptions, installAsr, asrStatus: () => asr.status(), close };
 }

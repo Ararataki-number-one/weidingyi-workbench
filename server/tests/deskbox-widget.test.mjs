@@ -33,7 +33,7 @@ test('DeskBox package uses a connected flat native tree with supported fields an
   assert.deepEqual(readdirSync(root).sort(), ['logic.js', 'manifest.json']);
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.id, 'weidingyi.workbench');
-  assert.equal(manifest.version, '0.5.4');
+  assert.equal(manifest.version, '0.5.5');
   assert.match(manifest.elements.shortcut.text, /Alt \+ Space/);
   assert.deepEqual(manifest.capabilities, ['http-and-rss-feeds', 'script-sandbox', 'interactive-http']);
   assert.deepEqual(manifest.state, { draft: '' });
@@ -95,7 +95,7 @@ test('DeskBox telemetry is a two-file native capsule with one local read-only so
   assert.equal(m.schemaVersion, 1);
   assert.equal(m.id, 'weidingyi.telemetry');
   assert.equal(m.name, 'Undef · 算力与 7 日 Token');
-  assert.equal(m.version, '0.5.4');
+  assert.equal(m.version, '0.5.5');
   assert.deepEqual(m.capabilities, ['http-and-rss-feeds', 'script-sandbox']);
   assert.deepEqual(m.script, { entry: 'logic.js', tickIntervalMs: 0 });
   assert.deepEqual(m.sources, [{ id: 'telemetry', type: 'httpJson',

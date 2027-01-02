@@ -13,7 +13,7 @@ const library = 'desktop/src-tauri/engines/island/lua51.dll';
 test('Peripherals Island plugin declares valid v1 headers, settings, and channels', () => {
   assert.match(plugin, /^@id\s+undef-peripherals\r?$/m);
   assert.match(plugin, /^@api\s+1\r?$/m);
-  assert.match(plugin, /^@version\s+0\.5\.4\r?$/m);
+  assert.match(plugin, /^@version\s+0\.5\.5\r?$/m);
   assert.match(plugin, /^@min_host\s+0\.4\.15\r?$/m);
   for (const key of ['accent', 'show_numbers', 'show_standby', 'refresh_interval', 'warning', 'critical', 'notify_low', 'mouse_name', 'keyboard_name']) {
     assert.ok(plugin.includes('[' + key + ']'), `Missing setting [${key}]`);

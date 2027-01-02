@@ -58,9 +58,34 @@ function Wait-Result($operation, [Type]$type) {
   $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation))
   $task.GetAwaiter().GetResult()
 }
+$fgProcName = ''
+try {
+  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FgWin { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); }' -ErrorAction SilentlyContinue
+  $h = [FgWin]::GetForegroundWindow()
+  if ($h -ne [IntPtr]::Zero) {
+    [uint32]$fpid = 0
+    [void][FgWin]::GetWindowThreadProcessId($h, [ref]$fpid)
+    if ($fpid -gt 0) { $fgProcName = (Get-Process -Id $fpid -ErrorAction SilentlyContinue).ProcessName }
+  }
+} catch {}
 $managerType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
 $manager = Wait-Result ($managerType::RequestAsync()) $managerType
-$session = $manager.GetCurrentSession()
+$allSessions = @($manager.GetSessions())
+$session = $null
+if ($allSessions.Count -gt 1) {
+  $playingSessions = @($allSessions | Where-Object { $_.GetPlaybackInfo().PlaybackStatus.ToString() -eq 'Playing' })
+  if ($playingSessions.Count -gt 0) {
+    if ($fgProcName) {
+      $session = $playingSessions | Where-Object { $_.SourceAppUserModelId -match [regex]::Escape($fgProcName) } | Select-Object -First 1
+    }
+    if (!$session) {
+      # Prefer active browser or native player over background msedgewebview2 loops
+      $session = $playingSessions | Where-Object { $_.SourceAppUserModelId -notmatch 'msedgewebview2' } | Select-Object -First 1
+    }
+    if (!$session) { $session = $playingSessions[0] }
+  }
+}
+if (!$session) { $session = $manager.GetCurrentSession() }
 `;
 
 const read = smtc + String.raw`

@@ -425,7 +425,7 @@ export function createVideoLyricsAdapter({
   function ensureOverlaySpawned() {
     if (closed || !overlaySupported || !desktopOverlay || overlayProc) return;
     const child = spawn('powershell.exe', [
-      '-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+      '-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', OVERLAY_PS1,
       '-HubUrl', `http://127.0.0.1:${getPort()}/api/media/video-lyrics`,
     ], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });

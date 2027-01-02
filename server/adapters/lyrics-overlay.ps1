@@ -54,6 +54,7 @@ public static class OverlayBridge {
       while (_running) {
         try {
           using (var wc = new WebClient()) {
+            wc.Proxy = null;
             wc.Encoding = Encoding.UTF8;
             LatestJson = wc.DownloadString(hubUrl);
           }
@@ -73,6 +74,7 @@ public static class OverlayBridge {
     var t = new Thread(() => {
       try {
         var req = (HttpWebRequest)WebRequest.Create(url);
+        req.Proxy = null;
         req.Method = "POST";
         req.ContentType = "application/json; charset=utf-8";
         req.Timeout = 4000;
@@ -109,6 +111,13 @@ public static class OverlayWin32 {
 
   [DllImport("user32.dll", SetLastError = true)]
   public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+  [DllImport("user32.dll", SetLastError = true)]
+  public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+  public static void EnsureShown(IntPtr hwnd) {
+    ShowWindow(hwnd, 8); // SW_SHOWNOACTIVATE — guarantees visibility even if parent used STARTF_USESHOWWINDOW
+  }
 
   public static void ConfigureWindow(IntPtr hwnd, bool clickThrough) {
     int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
@@ -355,15 +364,41 @@ $win.Content = $root
 $script:hwnd = [IntPtr]::Zero
 $script:locked = [bool]$prefs.locked
 $script:userHidden = $false
+$script:shown = $false
+
+function Set-OverlayVisible([bool]$visible) {
+  if ($visible -eq $script:shown -and (($visible -and $win.Opacity -ge 0.99) -or (-not $visible -and $win.Opacity -le 0.01))) { return }
+  $script:shown = $visible
+  if ($visible) {
+    if ($script:hwnd -ne [IntPtr]::Zero) {
+      [OverlayWin32]::EnsureShown($script:hwnd)
+      [OverlayWin32]::ConfigureWindow($script:hwnd, $script:locked)
+    }
+    $win.Opacity = 1.0
+    $root.Background = if ($script:locked) {
+      [System.Windows.Media.Brushes]::Transparent
+    } else {
+      [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromArgb(1, 0, 0, 0))
+    }
+  } else {
+    $win.Opacity = 0.0
+    $toolbar.Opacity = 0.0
+    $root.Background = [System.Windows.Media.Brushes]::Transparent
+    # Always click-through when hidden so zero ghost clicks ever block apps below!
+    if ($script:hwnd -ne [IntPtr]::Zero) {
+      [OverlayWin32]::ConfigureWindow($script:hwnd, $true)
+    }
+  }
+}
 
 function Set-ClickThrough([bool]$on) {
   $script:locked = $on
   $prefs.locked = $on
   Save-Prefs
   if ($script:hwnd -ne [IntPtr]::Zero) {
-    [OverlayWin32]::ConfigureWindow($script:hwnd, $on)
+    [OverlayWin32]::ConfigureWindow($script:hwnd, ($on -or (-not $script:shown)))
   }
-  $root.Background = if ($on) {
+  $root.Background = if ($on -or (-not $script:shown)) {
     [System.Windows.Media.Brushes]::Transparent
   } else {
     [System.Windows.Media.SolidColorBrush]::new([System.Windows.Media.Color]::FromArgb(1, 0, 0, 0))
@@ -415,8 +450,7 @@ $btnLg.Add_Click({
 $btnLock.Add_Click({ Set-ClickThrough (-not $script:locked) })
 $btnHide.Add_Click({
   $script:userHidden = $true
-  $win.Opacity = 0.0
-  $win.Visibility = [System.Windows.Visibility]::Hidden
+  Set-OverlayVisible $false
   Send-HubPost '/config' '{"desktopOverlay":false}'
 })
 
@@ -462,10 +496,10 @@ $timer.Add_Tick({
       switch ($c['cmd']) {
         'quit' { $timer.Stop(); $win.Close(); return }
         'show' { $script:userHidden = $false; $script:lastRaw = '' }
-        'hide' { $script:userHidden = $true; $win.Opacity = 0.0; $win.Visibility = [System.Windows.Visibility]::Hidden }
+        'hide' { $script:userHidden = $true; Set-OverlayVisible $false }
         'lock' { Set-ClickThrough $true }
-        'unlock' { Set-ClickThrough $false; $toolbar.Opacity = 1.0 }
-        'toggle_lock' { Set-ClickThrough (-not $script:locked); if (-not $script:locked) { $toolbar.Opacity = 1.0 } }
+        'unlock' { Set-ClickThrough $false; if ($script:shown) { $toolbar.Opacity = 1.0 } }
+        'toggle_lock' { Set-ClickThrough (-not $script:locked); if (-not $script:locked -and $script:shown) { $toolbar.Opacity = 1.0 } }
         'position' { if ($c['position']) { Apply-Preset ([string]$c['position']) } }
       }
     } catch {}
@@ -473,10 +507,7 @@ $timer.Add_Tick({
 
   $raw = [OverlayBridge]::LatestJson
   if ($null -eq $raw -or $script:userHidden) {
-    if ($win.Visibility -ne [System.Windows.Visibility]::Hidden) {
-      $win.Opacity = 0.0
-      $win.Visibility = [System.Windows.Visibility]::Hidden
-    }
+    Set-OverlayVisible $false
     return
   }
   if ($raw -eq $script:lastRaw) { return }
@@ -522,26 +553,16 @@ $timer.Add_Tick({
       if ($subLine.Text -ne $secondary) { $subLine.Text = $secondary }
       $tag = if ($title) { "♪ $title" + $(if ($artist) { " · $artist" } else { '' }) } else { '♪ Undef 桌面歌词' }
       if ($songLabel.Text -ne $tag) { $songLabel.Text = $tag }
-      if ($win.Visibility -ne [System.Windows.Visibility]::Visible) { $win.Visibility = [System.Windows.Visibility]::Visible }
-      if ($win.Opacity -lt 0.99) { $win.Opacity = 1.0 }
+      Set-OverlayVisible $true
     } else {
-      if ($win.Visibility -ne [System.Windows.Visibility]::Hidden) {
-        $win.Opacity = 0.0
-        $win.Visibility = [System.Windows.Visibility]::Hidden
-      }
+      Set-OverlayVisible $false
     }
   } else {
-    if ($win.Visibility -ne [System.Windows.Visibility]::Hidden) {
-      $win.Opacity = 0.0
-      $win.Visibility = [System.Windows.Visibility]::Hidden
-    }
+    Set-OverlayVisible $false
   }
 })
 
 $win.Opacity = 0.0
-$win.Add_ContentRendered({
-  if (-not $mainLine.Text) { $win.Visibility = [System.Windows.Visibility]::Hidden }
-})
 $timer.Start()
 [Console]::Out.WriteLine('{"overlayReady":true}')
 [Console]::Out.Flush()
